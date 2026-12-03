@@ -141,7 +141,7 @@ def setup_logging(args, cli_values, config_instance, config_path, daemon=False):
             format="[%(asctime)s] %(name)15s : %(levelname)8s : %(message)s",
         )
 
-    logger = logging.getLogger(args.app_name)
+    logger = logging.getLogger(args.app_name)  # investigate if this new logger is correctly getting the root_loggger handlers and level set above. Check running not in debug mode.
     logger.debug("Script called with args:\n%s", pformat(cli_values))
     if config_path is None:
         logger.warning("Config file '%s' does not exist", cli_values['config'])

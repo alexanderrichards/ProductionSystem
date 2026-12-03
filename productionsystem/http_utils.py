@@ -38,9 +38,12 @@ Example:
         with httpx.Client(verify=context) as client:
             response = client.get("https://example.org/")
 """
+from importlib.resources import path
 import os
 import ssl
 from enum import StrEnum
+
+from productionsystem.config import getConfig
 
 
 class HTTPMethod(StrEnum):
@@ -66,6 +69,65 @@ class HTTPMethod(StrEnum):
     PUT = "PUT"
     DELETE = "DELETE"
     PATCH = "PATCH"
+
+from httpx import Client, Response
+import urllib.parse as urlp
+class RESTClient(Client):
+    """
+    Shared HTTP transport for DIRAC REST clients.
+
+    Resolve the base URL from monitoring configuration and own a reusable HTTPX
+    connection pool. Call ``close`` when the client is no longer needed.
+
+    Attributes:
+        api_url (str): Configured service URL without a trailing slash.
+        session (httpx.Client): HTTP client used for all requests.
+    """
+    def __init__(self, *args, api_base_url: str | None=None, raise_for_status: bool = True, **kwargs):
+        """
+        Initialize the HTTP client using the configured DIRAC API URL.
+
+        Read ``dirac_api_url`` from the monitoring section and log a warning
+        before using ``DEFAULT_API_URL`` when no URL is configured.
+        """
+        super().__init__(*args, **kwargs)
+        self._api_base_url = urlp.urlsplit(api_base_url)
+        self._raise_for_status = raise_for_status
+
+    def request(self, method: HTTPMethod, url, **kwargs) -> Response:
+        response = super().request(method.value, self._api_base_url._replace(path=url).geturl(), **kwargs)
+        if self._raise_for_status:
+            response.raise_for_status()
+        return response
+
+    def get(self, url, **kwargs) -> Response:
+        return self.request(HTTPMethod.GET, url, **kwargs)
+
+    def post(self, url, **kwargs) -> Response:
+        return self.request(HTTPMethod.POST, url, **kwargs)
+
+    def put(self, url, **kwargs) -> Response:
+        return self.request(HTTPMethod.PUT, url, **kwargs)
+
+    def delete(self, url, **kwargs) -> Response:
+        return self.request(HTTPMethod.DELETE, url, **kwargs)
+
+    def patch(self, url, **kwargs) -> Response:
+        return self.request(HTTPMethod.PATCH, url, **kwargs)
+# TODO add context support
+
+from collections.abc import Generator
+from typing import TypeAlias
+
+RESTClientGenerator: TypeAlias = Generator[RESTClient]
+from contextlib import contextmanager
+@contextmanager
+def rest_client_session(*args, **kwargs) -> RESTClientGenerator:
+    client = RESTClient(*args, **kwargs)
+    try:
+        yield client
+    finally:
+        client.close()
 
 
 def create_ssl_context(cert: str | tuple[str, str] | None = None, verify: bool | str = True) -> ssl.SSLContext:
