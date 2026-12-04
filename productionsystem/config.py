@@ -3,17 +3,144 @@ Configuration System Module.
 
 Load INI values as Python literals into a process-wide configuration singleton.
 Accessors return copies so callers cannot mutate stored sections indirectly.
+
+String values may reference environment variables as ``${NAME}``. Write ``$$``
+for a literal ``$``; any other ``$`` is left as it is. Values of keys whose name
+contains ``password`` are never expanded, so they may contain ``$`` freely.
 """
 from __future__ import annotations
 
 import ast
 import configparser
 import logging
+import os
+import re
 from collections import defaultdict
 from copy import deepcopy
 from os.path import abspath, expanduser, expandvars, realpath
 
 from .singleton import singleton
+
+# Matches, in order of preference: an escaped dollar ``$$``, a well-formed
+# ``${NAME}`` placeholder, or any other ``${`` (a malformed placeholder).
+_ENV_PLACEHOLDER = re.compile(r"\$(?:(?P<escape>\$)|\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)\}|(?P<bad>\{))")
+
+
+class ConfigEnvironmentError(ValueError):
+    """
+    Environment expansion error.
+
+    Raised when a config value references an environment variable that is not
+    set, or contains a malformed ``${...}`` placeholder.
+    """
+
+
+def _is_password_key(key):
+    """
+    Return whether a config key holds a password and so must not be expanded.
+
+    Args:
+        key: Config option name.
+
+    Returns:
+        bool: True if the key name contains ``password`` (case-insensitive).
+    """
+    return "password" in key.lower()
+
+
+def _expand_string(value, section, key):
+    """
+    Substitute ``${NAME}`` placeholders in a string from the environment.
+
+    Substituted values are inserted verbatim and not scanned again, so an
+    environment variable's value may itself contain ``$``.
+
+    Args:
+        value: String to expand.
+        section: Config section, for error messages.
+        key: Config option name, for error messages.
+
+    Returns:
+        str: The expanded string.
+
+    Raises:
+        ConfigEnvironmentError: If a referenced variable is unset or a
+            placeholder is malformed.
+    """
+    missing = []
+    malformed = False
+
+    def replace(match):
+        nonlocal malformed
+        if match.group("escape"):
+            return "$"
+        name = match.group("name")
+        if name is None:
+            malformed = True
+            return match.group(0)
+        if name not in os.environ:
+            missing.append(name)
+            return match.group(0)
+        return os.environ[name]
+
+    expanded = _ENV_PLACEHOLDER.sub(replace, value)
+    if malformed:
+        raise ConfigEnvironmentError(
+            "Malformed environment placeholder in [%s] %s: %r. Use ${NAME}, "
+            "or $$ for a literal '$'." % (section, key, value))
+    if missing:
+        raise ConfigEnvironmentError(
+            "Environment variable(s) %s referenced by [%s] %s are not set."
+            % (", ".join(sorted(set(missing))), section, key))
+    return expanded
+
+
+def _expand_env(value, section, key):
+    """
+    Expand environment placeholders in a parsed config value.
+
+    Strings are expanded; lists, tuples and dict values are expanded
+    recursively. Other types are returned unchanged.
+
+    Args:
+        value: Value produced by ``ast.literal_eval``.
+        section: Config section, for error messages.
+        key: Config option name, for error messages.
+
+    Returns:
+        object: The value with placeholders substituted.
+
+    Raises:
+        ConfigEnvironmentError: See ``_expand_string``.
+    """
+    if isinstance(value, str):
+        return _expand_string(value, section, key)
+    if isinstance(value, (list, tuple)):
+        return type(value)(_expand_env(item, section, key) for item in value)
+    if isinstance(value, dict):
+        return {k: _expand_env(v, section, key) for k, v in value.items()}
+    return value
+
+
+def _parse_value(raw, section, key):
+    """
+    Parse a raw INI value as a Python literal and expand environment variables.
+
+    Expansion is applied after parsing so that substituted values containing
+    quotes or backslashes cannot break the literal.
+
+    Args:
+        raw: Raw value string from ConfigParser.
+        section: Config section the value belongs to.
+        key: Config option name.
+
+    Returns:
+        object: The parsed (and, unless a password key, expanded) value.
+    """
+    value = ast.literal_eval(raw)
+    if _is_password_key(key):
+        return value
+    return _expand_env(value, section, key)
 
 
 @singleton
@@ -106,6 +233,8 @@ class ConfigSystem(object):
         Raises:
             IOError: If a file cannot be opened and ``ignore_errors`` is False.
             configparser.Error: If a file cannot be parsed and ``ignore_errors`` is False.
+            ConfigEnvironmentError: If a value references an unset environment
+                variable or has a malformed ``${...}`` placeholder.
         """
         config_parser = configparser.ConfigParser()
         config_parser.optionxform = str
@@ -130,7 +259,7 @@ class ConfigSystem(object):
                     raise
 
         for section in config_parser.sections():
-            self._config[section].update((key, ast.literal_eval(val))
+            self._config[section].update((key, _parse_value(val, section, key))
                                          for key, val in config_parser.items(section))
 
 

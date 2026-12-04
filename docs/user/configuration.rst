@@ -202,10 +202,33 @@ Path handling and secrets
 --------------------------
 
 The selected configuration path is expanded for user/environment variables.
-TLS file paths are also expanded by the HTTP utility. Arbitrary string values
-are not universally expanded: do not expect ``$DATABASE_URL`` in ``dburl`` to
-be substituted from the shell automatically. Prefer absolute paths for
+TLS file paths are also expanded by the HTTP utility. Prefer absolute paths for
 deployment settings.
+
+String values in the file (including strings inside lists, tuples and dicts)
+may reference environment variables as ``${NAME}``. This keeps credentials out
+of the file:
+
+.. code-block:: ini
+
+   [monitoring]
+   dburl = "mysql+pymysql://${DB_USER}:${DB_PASSWORD}@dbhost/${DB_NAME}"
+
+The rules are:
+
+* Only the braced form ``${NAME}`` is substituted. A ``$`` not followed by
+  ``{`` or another ``$`` is left as it is, so ``"pa$word"`` stays unchanged.
+* Write ``$$`` for a literal ``$``, for example ``"$${NOT_A_VAR}"`` gives
+  ``${NOT_A_VAR}``.
+* If a referenced variable is not set, or a placeholder is malformed (such as
+  ``${NAME`` or ``${}``), startup fails with ``ConfigEnvironmentError``, which
+  names the section, key and variable. There is no ``${NAME:-default}`` syntax.
+* Substituted values are inserted verbatim and are not expanded again, so an
+  environment variable's value may contain ``$``, quotes or backslashes.
+* Values of keys whose name contains ``password`` (case-insensitive) are never
+  expanded. They are used exactly as written and may contain ``$`` freely.
+* Placeholders only work inside quoted strings. ``frequency = ${FREQ}`` is not
+  a valid Python literal.
 
 Configuration accessors return copies, and the entry-point map is set once per
 process. Editing the file does not hot-reload running daemons; restart them
