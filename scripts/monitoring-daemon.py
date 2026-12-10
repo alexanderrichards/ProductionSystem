@@ -12,7 +12,7 @@ import os
 
 import typer
 
-from productionsystem.cli import prepare_options, setup_logging, stop_daemon
+from productionsystem.cli import log_fds, prepare_options, setup_logging, stop_daemon
 from productionsystem.config import ConfigSystem
 
 app = typer.Typer(help="Run the job monitoring daemon.", no_args_is_help=True)
@@ -63,7 +63,7 @@ def start(args, *, logger):
                      app=args.app_name,
                      pid=args.pid_file,
                      logger=logger,
-                     keep_fds=[handler.stream.fileno() for handler in logger.handlers],
+                     keep_fds=log_fds(),
                      foreground=args.debug_mode).start()
 
 

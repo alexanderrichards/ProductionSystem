@@ -152,6 +152,38 @@ def setup_logging(args, cli_values, config_instance, config_path, daemon=False):
     return logger
 
 
+def log_fds():
+    """
+    Return the file descriptors used by the root logger's handlers.
+
+    Pass the result as ``Daemonize(keep_fds=...)`` so the daemonized child does
+    not close the log file it inherited from the parent. Handlers are attached
+    to the root logger by ``setup_logging``; the application logger it returns
+    has none of its own and only propagates to the root.
+
+    Returns:
+        list[int]: Descriptors of handlers backed by a real OS-level stream.
+    """
+    fds = []
+    # Use the root logger: setup_logging attaches handlers there, not to the app logger.
+    for handler in logging.getLogger().handlers:
+        # Only StreamHandler subclasses have .stream; e.g. NullHandler, SysLogHandler,
+        # QueueHandler don't, so getattr avoids an AttributeError for those.
+        stream = getattr(handler, "stream", None)
+        # stream is None for FileHandler(delay=True) until its first emit; it will open
+        # its file after the fork, so there is nothing to keep yet.
+        if stream is None:
+            continue
+        try:
+            fds.append(stream.fileno())
+        except (AttributeError, OSError, ValueError):
+            # In-memory streams (e.g. io.StringIO, pytest log capture) raise
+            # io.UnsupportedOperation, closed streams raise ValueError. Neither has a
+            # real fd for Daemonize to close, so skipping them is safe.
+            continue
+    return fds
+
+
 def stop_daemon(pid_file, logger):
     """
     Stop a daemon identified by a PID file.
