@@ -12,7 +12,7 @@ services:
             target: productionsystem_dev
         volumes:
             - ../:/root/ProductionSystem:cached
-        command: ["/root/install-local.sh", "webapp-daemon.py", "start", "-vvv", "--debug-mode"]
+        command: ["/root/install-local.sh", "webapp-daemon.py", "start", "-vvv", "--foreground", "--log-dir", "/root/log"]
 
     monitoring-daemon:
         build:
@@ -20,7 +20,7 @@ services:
             target: productionsystem_dev
         volumes:
             - ../:/root/ProductionSystem:cached
-        command: ["/root/install-local.sh", "monitoring-daemon.py", "start", "--debug-mode"]
+        command: ["/root/install-local.sh", "monitoring-daemon.py", "start", "--foreground", "--log-dir", "/root/log"]
 
     dirac-daemon:
         build:
@@ -30,4 +30,4 @@ services:
             - PYTHON_ENV_ACTIVATE=/root/dirac_ui/diracos/diracosrc
         volumes:
             - ../:/root/ProductionSystem:cached
-        command: ["/root/install-local.sh", "/root/entrypoint.sh", "dirac-daemon.py", "start", "--debug-mode"]
+        command: ["/root/install-local.sh", "/root/entrypoint.sh", "dirac-daemon.py", "start", "--foreground", "--log-dir", "/root/log"]

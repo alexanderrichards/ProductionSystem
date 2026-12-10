@@ -82,12 +82,13 @@ services:
             - ${GLOBUS_KEY:-${HOME}/.globus/userkey_unencrypted.pem}:/root/.globus/userkey.pem:ro
             - grid-security:/root/dirac_ui/diracos/etc/grid-security
             - tmp-inputsandbox-dir:/tmp  # need to share inputsandbox dir with monitoring daemon
+            - log-data:/root/log  # matches --log-dir in command; writes dirac-daemon.log
         depends_on:
             mariadb:
                 condition: service_healthy
         networks:
             - ps_net
-        command: ["/root/entrypoint.sh", "/root/dirac_ui/diracos/bin/dirac-daemon.py", "start", "--debug-mode"]
+        command: ["/root/entrypoint.sh", "/root/dirac_ui/diracos/bin/dirac-daemon.py", "start", "--foreground", "--log-dir", "/root/log"]
 
     apache:
         build:
@@ -124,6 +125,7 @@ services:
             - ${GLOBUS_KEY:-${HOME}/.globus/userkey_unencrypted.pem}:/root/.globus/userkey.pem:ro
             - grid-security:/etc/grid-security:ro
             - tmp-inputsandbox-dir:/tmp  # need to share inputsandbox dir with dirac daemon
+            - log-data:/root/log  # matches --log-dir in command; writes monitoring-daemon.log
             - /cvmfs:/cvmfs:shared # comment out if you don't have CVMFS mounted on the host
         depends_on:
             dirac-daemon:
@@ -132,7 +134,7 @@ services:
                 condition: service_healthy
         networks:
             - ps_net
-        command: ["/root/venv/bin/monitoring-daemon.py", "start", "--debug-mode"]
+        command: ["/root/venv/bin/monitoring-daemon.py", "start", "--foreground", "--log-dir", "/root/log"]
 
     webapp:
         build:
@@ -146,6 +148,7 @@ services:
         container_name: productionsystem-webapp
         restart: unless-stopped
         volumes:
+            - log-data:/root/log  # matches --log-dir in command; writes webapp-daemon.log
             - /cvmfs:/cvmfs:shared  # comment out if you don't have CVMFS mounted on the host
         env_file: .env
         environment: *mariadb-env
@@ -158,7 +161,7 @@ services:
         #     - 8080:8080
         networks:
             - ps_net
-        command: ["/root/venv/bin/webapp-daemon.py", "start", "-vvv", "--debug-mode"]
+        command: ["/root/venv/bin/webapp-daemon.py", "start", "-vvv", "--foreground", "--log-dir", "/root/log"]
 
 networks:
     ps_net:
@@ -173,6 +176,12 @@ volumes:
 
     mariadb-data:
         name: productionsystem-mariadb-data
+        external: true
+
+    # Daemon logs shared by dirac-daemon, monitoring-daemon and webapp (one file each).
+    # Create once with: docker volume create log-data
+    log-data:
+        name: log-data
         external: true
 
     # postgresdb-data:

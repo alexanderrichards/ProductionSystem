@@ -101,7 +101,7 @@ def _is_default_source(source):
     return getattr(source, "name", None) == "DEFAULT"
 
 
-def setup_logging(args, cli_values, config_instance, config_path, daemon=False):
+def setup_logging(args, cli_values, config_instance, config_path, log_to_file=False):
     """
     Configure logging and return the application logger.
 
@@ -110,37 +110,44 @@ def setup_logging(args, cli_values, config_instance, config_path, daemon=False):
         cli_values: Raw CLI option values before config-file overrides.
         config_instance: Active configuration singleton used for diagnostic logging.
         config_path: Loaded configuration file path, or None when no file exists.
-        daemon: If True, configure daemon file/stream logging instead of basic logging.
+        log_to_file: If True, log to a rotating file in ``args.log_dir``, and also
+            to stderr only when ``args.foreground`` is set (a forked process has no
+            usable stderr). If False, log to stderr only, for short-lived commands.
+            Whether the process forks is controlled separately by ``--foreground``.
 
     Returns:
         logging.Logger: Logger named for the running application.
     """
-    if daemon:
-        handler = logging.StreamHandler()
-        if not args.debug_mode:
-            log_dir = expand_path(args.log_dir)
-            if not os.path.isdir(log_dir):
-                if os.path.exists(log_dir):
-                    raise ValueError(
-                        "%s exists and is not a directory" % log_dir)
-                os.makedirs(log_dir)
-            handler = TimedRotatingFileHandler(
-                os.path.join(log_dir, '%s.log' % args.app_name),
-                when='midnight',
-                backupCount=5,
-            )
-        handler.setFormatter(logging.Formatter(
-            "[%(asctime)s] %(name)15s : %(levelname)8s : %(message)s"))
+    level = max(logging.WARNING - 10 * (args.verbose or 0), logging.DEBUG)
+    log_format = "[%(asctime)s] %(name)15s : %(levelname)8s : %(message)s"
+    if log_to_file:
+        log_dir = expand_path(args.log_dir)
+        if not os.path.isdir(log_dir):
+            if os.path.exists(log_dir):
+                raise ValueError(
+                    "%s exists and is not a directory" % log_dir)
+            os.makedirs(log_dir)
+        # The log file is used whether or not the daemon forks; when it does fork,
+        # log_fds() keeps this file's descriptor open in the child.
+        handlers = [TimedRotatingFileHandler(
+            os.path.join(log_dir, '%s.log' % args.app_name),
+            when='midnight',
+            backupCount=5,
+        )]
+        # stderr only makes sense in the foreground: a forked daemon has its
+        # stderr redirected to /dev/null by Daemonize.
+        if args.foreground:
+            handlers.append(logging.StreamHandler())
         root_logger = logging.getLogger()
-        root_logger.addHandler(handler)
-        root_logger.setLevel(max(
-            logging.WARNING - 10 * (args.verbose or 0), logging.DEBUG))
+        for handler in handlers:
+            handler.setFormatter(logging.Formatter(log_format))
+            root_logger.addHandler(handler)
+        root_logger.setLevel(level)
     else:
-        logging.basicConfig(
-            level=max(logging.WARNING - 10 * (args.verbose or 0), logging.DEBUG),
-            format="[%(asctime)s] %(name)15s : %(levelname)8s : %(message)s",
-        )
+        logging.basicConfig(level=level, format=log_format)
 
+    # Handlers live on the root logger; this named logger has none of its own and
+    # propagates its records up to them.
     logger = logging.getLogger(args.app_name)
     logger.debug("Script called with args:\n%s", pformat(cli_values))
     if config_path is None:

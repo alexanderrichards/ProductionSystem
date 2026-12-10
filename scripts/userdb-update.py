@@ -59,7 +59,7 @@ def update_users(
     if args.trusted_cas:
         args.verify = os.path.expandvars(os.path.expanduser(args.trusted_cas))
     logger = setup_logging(
-        args, cli_args, config_instance, config_path, daemon=False)
+        args, cli_args, config_instance, config_path, log_to_file=False)
 
     # Do work
     ###########################################################################

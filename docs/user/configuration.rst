@@ -122,9 +122,10 @@ Common command options
        Use the same explicit file when stopping.
    * - ``--log-dir`` / ``log_dir``
      - Daemon log directory, defaulting to ``log`` under the startup directory.
-   * - ``--debug-mode`` / ``debug_mode``
-     - Run in the foreground and log to a stream. It does not itself increase
-       log verbosity.
+   * - ``--foreground`` / ``foreground``
+     - Run in the foreground without forking, and log to stderr as well as to
+       the log file. Required under a process supervisor such as Docker or
+       systemd. It does not itself increase log verbosity.
    * - ``--extension`` / ``extension``
      - Validate a discovered extension project name. See
        :doc:`../developer/extensions` for the current discovery semantics.

@@ -64,10 +64,10 @@ def start(args, *, logger):
                      pid=args.pid_file,
                      logger=logger,
                      keep_fds=log_fds(),
-                     foreground=args.debug_mode).start()
+                     foreground=args.foreground).start()
 
 
-def _run(ctx, values, action):
+def _run(ctx, values, action, log_to_file=False):
     """
     Run a monitoring daemon lifecycle action with parsed CLI values.
     
@@ -75,12 +75,14 @@ def _run(ctx, values, action):
         ctx: Typer context used when applying config-file defaults.
         values: Parsed command option values.
         action: Lifecycle function to execute after setup.
+        log_to_file: If True, log to the rotating file (plus stderr in the
+            foreground); if False, log to stderr only.
     """
     values.pop("ctx", None)
     args, cli_values, config_instance, config_path = prepare_options(
         ctx, "monitoring", values, APP_NAME)
     logger = setup_logging(
-        args, cli_values, config_instance, config_path, daemon=True)
+        args, cli_values, config_instance, config_path, log_to_file=log_to_file)
     action(args, logger=logger)
 
 
@@ -98,7 +100,7 @@ def start_command(
             "sqlite:///" + os.path.join(os.getcwd(), "requests.db"), "-d", "--dburl"),
         verify: bool = typer.Option(False, help="Verify the DIRAC server."),
         trusted_cas: str = typer.Option("", help="Trusted CA bundle or directory."),
-        debug_mode: bool = typer.Option(False, help="Run in the foreground."),
+        foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
         extension: str | None = typer.Option(None, help="Activate an installed extension."),
 ):
     """
@@ -116,10 +118,10 @@ def start_command(
         dburl: SQLAlchemy database URL monitored by the daemon.
         verify: Whether to verify remote TLS certificates.
         trusted_cas: CA bundle or directory overriding ``verify`` when provided.
-        debug_mode: If True, run in the foreground.
+        foreground: If True, do not fork, and log to stderr as well as the log file.
         extension: Optional installed extension name to activate.
     """
-    _run(ctx, locals(), start)
+    _run(ctx, locals(), start, log_to_file=True)
 
 
 @app.command("stop")
@@ -138,7 +140,7 @@ def stop_command(
         verbose: Count of ``-v`` flags controlling log verbosity.
         config: Path to the ProductionSystem configuration file.
     """
-    _run(ctx, locals() | {"debug_mode": True, "log_dir": ""}, stop)
+    _run(ctx, locals(), stop)
 
 
 if __name__ == '__main__':

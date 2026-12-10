@@ -44,8 +44,9 @@ configuration. Test both a registered ordinary identity and an administrator
 identity. A healthy root page with a dummy user is not a valid production
 authentication test.
 
-For container supervision, keep ``--debug-mode`` so the daemon remains in the
-foreground. In the base Compose stack the DIRAC entrypoint initializes the
+For container supervision, keep ``--foreground`` so the daemon does not fork.
+Without it the started process forks and exits, which the container runtime
+treats as the service stopping. In the base Compose stack the DIRAC entrypoint initializes the
 ``gridpp_user`` proxy and runs ``userdb-update.py`` before starting the server.
 An empty or failed membership synchronization can therefore prevent that
 container from reaching its health check.
@@ -171,8 +172,9 @@ Use these checks together:
 Logging
 --------
 
-Background daemons use ``APP_NAME.log`` in the selected log directory, rotating
-at midnight with five backups. Foreground/debug mode uses stream logging.
+Daemons always log to ``APP_NAME.log`` in the selected log directory, rotating
+at midnight with five backups. With ``--foreground`` they also log to stderr,
+so container logs (``docker logs``) show the same messages.
 Use ``-v`` for INFO and ``-vv`` for DEBUG when diagnosing a problem, subject to
 the secret-logging warning in :doc:`configuration`.
 

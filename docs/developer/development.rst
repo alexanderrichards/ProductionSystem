@@ -90,7 +90,7 @@ Before starting any monitor:
 #. Confirm that it will not pick up existing production ``Approved`` requests.
 #. Confirm temporary sandbox visibility from both processes.
 
-To debug a loop interactively, pass ``--debug-mode -v`` or ``-vv`` to the
+To debug a loop interactively, pass ``--foreground -v`` or ``-vv`` to the
 selected start command. Foreground mode and logging verbosity are independent.
 
 Repository conventions

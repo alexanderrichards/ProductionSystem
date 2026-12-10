@@ -80,7 +80,7 @@ After installation, run from a dedicated empty directory:
    mkdir -p /tmp/productionsystem-demo
    cd /tmp/productionsystem-demo
    webapp-daemon.py start \
-     --mock-mode --debug-mode \
+     --mock-mode --foreground \
      --socket-host 127.0.0.1 --socket-port 8080 \
      --pid-file /tmp/productionsystem-demo/webapp.pid
 

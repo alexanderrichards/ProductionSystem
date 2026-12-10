@@ -90,10 +90,10 @@ def start(args, *, logger):
                 pid=args.pid_file,
                 logger=logger,
                 keep_fds=log_fds(),
-                foreground=args.debug_mode).start()
+                foreground=args.foreground).start()
 
 
-def _run(ctx, section, values, action):
+def _run(ctx, section, values, action, log_to_file=False):
     """
     Run a DIRAC daemon lifecycle action with parsed CLI values.
     
@@ -102,12 +102,14 @@ def _run(ctx, section, values, action):
         section: Configuration section used for the command.
         values: Parsed command option values.
         action: Lifecycle function to execute after setup.
+        log_to_file: If True, log to the rotating file (plus stderr in the
+            foreground); if False, log to stderr only.
     """
     values.pop("ctx", None)
     args, cli_values, config_instance, config_path = prepare_options(
         ctx, section, values, APP_NAME)
     logger = setup_logging(
-        args, cli_values, config_instance, config_path, daemon=True)
+        args, cli_values, config_instance, config_path, log_to_file=log_to_file)
     action(args, logger=logger)
 
 
@@ -120,7 +122,7 @@ def start_command(
         log_dir: str = typer.Option(DEFAULT_LOG_DIR, "-l", "--log-dir"),
         verbose: int = typer.Option(0, "-v", "--verbose", count=True),
         config: str = typer.Option(DEFAULT_CONFIG, "-c", "--config"),
-        debug_mode: bool = typer.Option(False, help="Run in the foreground."),
+        foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
         mock_mode: bool = typer.Option(False, help="Mock the DIRAC API."),
         extension: str | None = typer.Option(None, help="Activate an installed extension."),
 ):
@@ -135,11 +137,11 @@ def start_command(
         log_dir: Directory for daemon log files.
         verbose: Count of ``-v`` flags controlling log verbosity.
         config: Path to the ProductionSystem configuration file.
-        debug_mode: If True, run in the foreground.
+        foreground: If True, do not fork, and log to stderr as well as the log file.
         mock_mode: If True, install mocked DIRAC modules before startup.
         extension: Optional installed extension name to activate.
     """
-    _run(ctx, "dirac", locals() | {"debug_mode": debug_mode}, start)
+    _run(ctx, "dirac", locals(), start, log_to_file=True)
 
 
 @app.command("stop")
@@ -158,8 +160,7 @@ def stop_command(
         verbose: Count of ``-v`` flags controlling log verbosity.
         config: Path to the ProductionSystem configuration file.
     """
-    values = locals() | {"debug_mode": True, "log_dir": ""}
-    _run(ctx, "dirac", values, stop)
+    _run(ctx, "dirac", locals(), stop)
 
 
 if __name__ == '__main__':

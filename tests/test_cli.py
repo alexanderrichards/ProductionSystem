@@ -90,7 +90,8 @@ def test_config_file_values_override_command_defaults(tmp_path):
     module.start = fake_start
     result = CliRunner().invoke(
         module.app,
-        ["start", "--config", str(config), "--debug-mode"],
+        ["start", "--config", str(config), "--foreground",
+         "--log-dir", str(tmp_path / "log")],
     )
     assert result.exit_code == 0
     assert seen == {"dburl": "sqlite:///from-config.db", "socket_port": 9999}
@@ -128,13 +129,53 @@ def test_command_line_values_override_config_file(tmp_path):
             "start",
             "--config",
             str(config),
-            "--debug-mode",
+            "--foreground",
+            "--log-dir",
+            str(tmp_path / "log"),
             "--dburl",
             "sqlite:///from-cli.db",
         ],
     )
     assert result.exit_code == 0
     assert seen == {"dburl": "sqlite:///from-cli.db"}
+
+
+@pytest.mark.parametrize(
+    ("foreground", "expected"),
+    ((False, {"TimedRotatingFileHandler"}),
+     (True, {"TimedRotatingFileHandler", "StreamHandler"})),
+)
+def test_daemon_logging_always_uses_file_and_stderr_only_in_foreground(
+        tmp_path, foreground, expected):
+    """
+    Daemon logging always writes a rotating file; stderr is added only in the foreground.
+
+    Args:
+        tmp_path (Path): Pytest directory used as the log directory.
+        foreground (bool): Whether the daemon was started with ``--foreground``.
+        expected (set[str]): Handler class names expected on the root logger.
+    """
+    import logging
+    from types import SimpleNamespace
+
+    from productionsystem.cli import setup_logging
+    from productionsystem.config import ConfigSystem
+
+    args = SimpleNamespace(app_name="test-daemon", log_dir=str(tmp_path / "log"),
+                           foreground=foreground, verbose=0)
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        setup_logging(args, {"config": "unused"}, ConfigSystem.get_instance(),
+                      "unused", log_to_file=True)
+        added = [h for h in root.handlers if h not in before]
+        assert {type(h).__name__ for h in added} == expected
+        assert (tmp_path / "log" / "test-daemon.log").exists()
+    finally:
+        for handler in root.handlers[:]:
+            if handler not in before:
+                root.removeHandler(handler)
+                handler.close()
 
 
 def test_model_entry_points_load_without_duplicate_mappers():

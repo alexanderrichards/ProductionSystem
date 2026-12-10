@@ -81,10 +81,10 @@ def start(args, *, logger):
            pid=args.pid_file,
            logger=logger,
            keep_fds=log_fds(),
-           foreground=args.debug_mode).start()
+           foreground=args.foreground).start()
 
 
-def _run(ctx, values, action):
+def _run(ctx, values, action, log_to_file=False):
     """
     Run a web application daemon lifecycle action with parsed CLI values.
     
@@ -92,12 +92,14 @@ def _run(ctx, values, action):
         ctx: Typer context used when applying config-file defaults.
         values: Parsed command option values.
         action: Lifecycle function to execute after setup.
+        log_to_file: If True, log to the rotating file (plus stderr in the
+            foreground); if False, log to stderr only.
     """
     values.pop("ctx", None)
     args, cli_values, config_instance, config_path = prepare_options(
         ctx, "webapp", values, APP_NAME)
     logger = setup_logging(
-        args, cli_values, config_instance, config_path, daemon=True)
+        args, cli_values, config_instance, config_path, log_to_file=log_to_file)
     from pprint import pformat
     logger.debug("Prepared options: %s", pformat(locals()))
     logger.info("Starting action: %s with args: %s", action.__name__, args)
@@ -120,7 +122,7 @@ def start_command(
         git_token: str = typer.Option("", help="Git API access token."),
         pid_file: str = typer.Option(DEFAULT_PID_FILE, "-p", "--pid-file"),
         config: str = typer.Option(DEFAULT_CONFIG, "-c", "--config"),
-        debug_mode: bool = typer.Option(False, help="Run in the foreground."),
+        foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
         mock_mode: bool = typer.Option(False, help="Run with mock credentials and data."),
         extension: str | None = typer.Option(None, help="Activate an installed extension."),
 ):
@@ -140,11 +142,11 @@ def start_command(
         git_token: Access token used by GitHub/GitLab listing services.
         pid_file: Path to the daemon PID file.
         config: Path to the ProductionSystem configuration file.
-        debug_mode: If True, run in the foreground.
+        foreground: If True, do not fork, and log to stderr as well as the log file.
         mock_mode: If True, reset and seed a local mock database.
         extension: Optional installed extension name to activate.
     """
-    _run(ctx, locals(), start)
+    _run(ctx, locals(), start, log_to_file=True)
 
 
 @app.command("stop")
@@ -163,11 +165,7 @@ def stop_command(
         pid_file: Path to the daemon PID file.
         config: Path to the ProductionSystem configuration file.
     """
-    _run(ctx, locals() | {
-        "debug_mode": True,
-        "mock_mode": False,
-        "log_dir": "",
-    }, stop)
+    _run(ctx, locals() | {"mock_mode": False}, stop)
 
 
 if __name__ == '__main__':

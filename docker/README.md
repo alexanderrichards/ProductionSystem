@@ -173,8 +173,8 @@ The override makes these changes:
   containers at `/root/ProductionSystem`.
 - **Editable install at startup:** each container's command is wrapped in `install-local.sh`,
   which runs `pip install -e /root/ProductionSystem` in the container's Python environment
-  before starting the daemon. The `webapp` also runs with extra verbosity (`-vvv`) and
-  `--debug-mode`.
+  before starting the daemon. All three daemons run with `--foreground` so they do not fork, and the
+  `webapp` also runs with extra verbosity (`-vvv`).
 
 The `mariadb` service is unchanged.
 
