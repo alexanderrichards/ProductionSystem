@@ -181,7 +181,7 @@ volumes:
     # Daemon logs shared by dirac-daemon, monitoring-daemon and webapp (one file each).
     # Create once with: docker volume create log-data
     log-data:
-        name: log-data
+        name: productionsystem-log-data
         external: true
 
     # postgresdb-data:

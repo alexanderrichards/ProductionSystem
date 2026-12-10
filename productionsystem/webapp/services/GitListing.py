@@ -333,6 +333,7 @@ class GitDirectoryListing(GitListingBase):
                                 "got (%r, %s)" % (path, type(path)))
         return self.post(owner, repo, user, path=path, data=data)
 
+    # this is for the old-style routing with path in the URL
     def router(self) -> APIRouter:
         """
         Build the router for this service.
