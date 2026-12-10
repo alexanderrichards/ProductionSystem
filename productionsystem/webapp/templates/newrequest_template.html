@@ -81,7 +81,7 @@
       <hr>
       <button id="submit_btn" type="submit" class="btn btn-primary" disabled>
         <span class="oi oi-cloud-upload"></span>
-        Submit
+        Preview &amp; submit
       </button>
     </form>
   </div>
@@ -144,7 +144,9 @@ $(document).ready(function(){
             return;
         }
 
-        if (request_json === null) return;  // ParametricJobUpload internal submitting variable is true, submission already in progress
+        // null means nothing to send yet: the preview was just built and awaits the "Submit request" button
+        // inside it, preparation failed and the error is displayed, or a submission is already in progress.
+        if (request_json === null) return;
         try {
           $.ajax({
             url: "/api/requests",

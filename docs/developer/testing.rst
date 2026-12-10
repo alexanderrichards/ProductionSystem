@@ -131,8 +131,8 @@ Exercise at least:
 * Numbers, booleans, empty cells, and entirely blank rows.
 * Malformed preparation output, synchronous exceptions, Promise returns,
   and non-finite numbers.
-* Editing form defaults after upload, preview regeneration, and exact equality
-  between preview snapshot and final payload.
+* Editing the form after a preview discards it, repeated previews, and exact
+  equality between preview snapshot and final payload.
 * Rapid file changes, duplicate clicks, failed submission, and retry controls.
 * Safe text rendering of uploaded values rather than HTML interpretation.
 

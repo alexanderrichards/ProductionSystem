@@ -74,7 +74,8 @@ Your first visit
 #. Confirm that the identity shown at the top of the dashboard is yours.
 #. Check the monitoring and DIRAC badges before preparing a real request.
 #. Select **New Request**, provide a description, and upload the expected
-   spreadsheet. Review the preview before submitting.
+   spreadsheet. Choose **Preview & submit**, review the preview, then choose
+   **Submit request**.
 #. Find the newly created request in the table. It starts in ``Requested``;
    an administrator must approve it before the monitoring daemon submits work.
 

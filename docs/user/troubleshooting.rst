@@ -31,9 +31,13 @@ available. Check :doc:`requests` before repeating a creation or removal action.
      - Inspect browser network errors. The default templates load JavaScript
        and CSS from external CDNs; site content policy or offline access can
        prevent them loading.
-   * - Submit remains disabled
-     - Read the upload status and preview error. Check the first worksheet,
-       headers, rows, numeric/boolean types, and extension preparation hook.
+   * - Preview & submit remains disabled
+     - Read the upload status. The button is enabled once a spreadsheet has
+       loaded; check the first worksheet, headers, rows, and numeric/boolean
+       types.
+   * - No Submit request button appears
+     - Read the preview error, check the extension preparation hook and the
+       form values it reads, then choose Preview & submit again.
    * - HTTP 400 on creation
      - Check the JSON ``request`` wrapper, non-empty object, and accepted
        Pydantic field types. A spreadsheet preview does not replace validation.

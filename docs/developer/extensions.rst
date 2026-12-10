@@ -176,7 +176,10 @@ Spreadsheet preparation contract
 ---------------------------------
 
 The ``create_request`` block runs inside a synchronous JavaScript function
-receiving the jQuery form and a deep copy of parsed spreadsheet rows. Return
+receiving the jQuery form and a deep copy of parsed spreadsheet rows. It runs
+when the user chooses **Preview & submit**, after the browser's required-field
+checks have passed, not while the form is being filled in; mark the fields a
+hook depends on as ``required``. Return
 a request object, not the outer ``{"request": ...}`` wire wrapper:
 
 .. code-block:: javascript
@@ -198,6 +201,8 @@ requests to complete preparation. The upload manager serializes/normalizes the
 result, rejects non-finite numbers and invalid job-array shapes, freezes the
 snapshot, and uses that same snapshot for preview and submission.
 Do not read mutable form values again when sending the final request.
+Give every input the hook reads a ``name``: only edits to named inputs discard
+the preview.
 
 If extra client-side files are required, arrange their serving explicitly.
 Providing a Jinja loader does not automatically expose an extension's static

@@ -65,6 +65,8 @@ Follow these formatting rules:
 Inspecting the preview
 ----------------------
 
+Choose **Preview & submit** to build the request and display its preview.
+Nothing is sent at this point; loading a file alone shows only the row count.
 The preview lists fields found across the generated jobs and shows the first
 and last job by default. A single-job request has one example. Enter a whole
 job number and choose **Show job** (or press Enter) to inspect that job;
@@ -77,9 +79,9 @@ Missing values are marked as omitted. JSON notation distinguishes strings,
 numbers, and booleans. Values longer than 200 characters are shortened only
 in the preview, not in the submitted payload.
 
-Changing the file clears the old preview while the replacement is read.
-Changing a named form input rebuilds the prepared snapshot and resets the
-preview selection. If an extension produces an empty job list, the preview can
+Changing the file or a named form input discards the preview; choose
+**Preview & submit** again to rebuild it. If an extension produces an empty
+job list, the preview can
 show zero generated jobs even though the uploaded worksheet contained rows.
 Confirm that the generated result represents the workload you intended.
 
@@ -88,16 +90,20 @@ Submitting safely
 
 #. Select **New Request** and enter a meaningful description.
 #. Select the spreadsheet and wait for parsing to finish.
+#. Choose **Preview & submit**. The browser first reports any required field
+   that is still empty.
 #. Inspect the parametric-job count, columns, and values in the preview.
-   If preparation fails, correct the file or form rather than bypassing the
-   disabled submit button.
-#. Submit once. While the request is in flight, submission and file selection
-   are disabled to reduce accidental duplicates.
+   If preparation fails, correct the file or form and preview again.
+#. Choose **Submit request** below the preview, once. While the request is in
+   flight, submission and file selection are disabled to reduce accidental
+   duplicates.
 #. After success, confirm that the dashboard lists the expected request and
    inspect its parametric jobs.
 
-The preview is a snapshot of the prepared request. Editing named form fields
-regenerates it. The preparation hook is synchronous; asynchronous extension
+The preview is a snapshot of the prepared request, and **Submit request** sends
+exactly that snapshot. Editing named form fields discards it, as does a failed
+submission; preview the request again before retrying. The preparation hook is
+synchronous; asynchronous extension
 hooks are rejected. Server-side validation is still authoritative.
 
 A network timeout is ambiguous: the server may already have created the request.

@@ -84,9 +84,11 @@ Request creation
 ------------------
 
 #. The new-request page parses the first spreadsheet worksheet in the browser.
-#. A synchronous template hook converts form fields and row objects into a
-   request payload. The UI previews a frozen wire-format snapshot.
-#. The browser sends ``{"request": ...}`` as JSON to ``POST /api/requests``.
+#. When the user chooses **Preview & submit**, a synchronous template hook
+   converts form fields and row objects into a request payload. The UI
+   previews a frozen wire-format snapshot.
+#. When the user confirms with **Submit request**, the browser sends
+   ``{"request": ...}`` as JSON to ``POST /api/requests``.
 #. FastAPI resolves the verified user. The handler validates the body with
    ``RequestCreate``.
 #. ``Requests.create`` constructs parametric jobs numbered from 1 within the
