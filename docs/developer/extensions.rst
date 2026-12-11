@@ -170,7 +170,27 @@ extend the original without recursively loading itself:
 
 Use existing named template blocks instead of copying entire pages.
 The new-request page exposes blocks including ``form_content``,
-``parametricjobs_content``, ``create_request``, and ``document_ready_js``.
+``parametricjobs_content``, ``parametricjobs_upload``, ``parametricjobs_preview``,
+``create_request``, and ``document_ready_js``. The upload and preview blocks
+are nested within ``parametricjobs_content``; the default rendering and existing
+``super()`` calls include both.
+
+An extension overriding ``form_content`` can place them independently, for
+example outside separate application tabs:
+
+.. code-block:: jinja
+
+   {% block form_content %}
+     <div id="application-tab">
+       {{ self.parametricjobs_upload() }}
+     </div>
+     <section aria-label="Request preview">
+       {{ self.parametricjobs_preview() }}
+     </section>
+   {% endblock %}
+
+Render each block once inside the form. The upload manager identifies their
+elements by ID, and the preview contains the confirmation button.
 
 Spreadsheet preparation contract
 ---------------------------------

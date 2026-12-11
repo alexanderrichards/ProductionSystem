@@ -64,6 +64,7 @@
       <fieldset>
         <legend>Defining Parametricjobs</legend>
         {% block parametricjobs_content %}
+        {% block parametricjobs_upload %}
         <label for="parametricjobs_excel">Excel file:</label>
         <input id="parametricjobs_excel" class="form-control-file" type="file" accept=".xlsx,.xls,.csv" required aria-describedby="parametricjobs_help parametricjobs_status">
         <small id="parametricjobs_help" class="form-text text-muted">
@@ -74,7 +75,10 @@
           The file is read in your browser; only the resulting JSON is submitted.
         </small>
         <div id="parametricjobs_status" class="form-text text-muted" role="status" aria-live="polite">Choose an Excel file to load its rows.</div>
+        {% endblock parametricjobs_upload %}
+        {% block parametricjobs_preview %}
         <div id="parametricjobs_summary" class="mt-3" role="region" aria-label="Parametricjob preview" hidden></div>
+        {% endblock parametricjobs_preview %}
         {% endblock parametricjobs_content %}
       </fieldset>
       {% endblock form_content %}
