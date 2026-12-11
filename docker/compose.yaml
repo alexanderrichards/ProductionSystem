@@ -55,6 +55,35 @@ services:
     #     volumes:
     #         - db-data:/var/lib/postgresql
 
+    cvmfs:
+        build:
+            context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
+            dockerfile: Dockerfile.cvmfs
+        container_name: productionsystem-cvmfs
+        restart: unless-stopped
+        init: true
+        cap_add:
+            - SYS_ADMIN
+        devices:
+            - /dev/fuse:/dev/fuse
+        security_opt:
+            - apparmor:unconfined
+        environment:
+            CVMFS_REPOSITORIES: ${CVMFS_REPOSITORIES:?Set CVMFS_REPOSITORIES to a comma-separated repository list}
+            CVMFS_CLIENT_PROFILE: ${CVMFS_CLIENT_PROFILE:-single}
+            CVMFS_HTTP_PROXY: ${CVMFS_HTTP_PROXY:-}
+            CVMFS_QUOTA_LIMIT: ${CVMFS_QUOTA_LIMIT:-4000}
+        networks:
+            - ps_net
+        healthcheck:
+            test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 60s
+        volumes:
+            - cvmfs-cache:/var/lib/cvmfs
+
     dirac-daemon:
         build:
             context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
@@ -126,7 +155,7 @@ services:
             - grid-security:/etc/grid-security:ro
             - tmp-inputsandbox-dir:/tmp  # need to share inputsandbox dir with dirac daemon
             - log-data:/root/log  # matches --log-dir in command; writes monitoring-daemon.log
-            - /cvmfs:/cvmfs:shared # comment out if you don't have CVMFS mounted on the host
+            # - /cvmfs:/cvmfs:shared # comment out if you don't have CVMFS mounted on the host - not sure this was ever needed
         depends_on:
             dirac-daemon:
                 condition: service_healthy
@@ -149,14 +178,18 @@ services:
         restart: unless-stopped
         volumes:
             - log-data:/root/log  # matches --log-dir in command; writes webapp-daemon.log
-            - /cvmfs:/cvmfs:shared  # comment out if you don't have CVMFS mounted on the host
+            # - /cvmfs:/cvmfs:shared  # used only if CVMFS_LISTING_URL is unset and CVMFS is mounted on the host
         env_file: .env
-        environment: *mariadb-env
+        environment:
+            <<: *mariadb-env
+            CVMFS_LISTING_URL: http://cvmfs:8080  # dont need this or the cvmfs service if CVMFS is mounted on the host
         depends_on:
             apache:
                 condition: service_started
             mariadb:
                 condition: service_healthy
+            cvmfs:
+                condition: service_started
         # ports:
         #     - 8080:8080
         networks:
@@ -168,6 +201,9 @@ networks:
         name: productionsystem-net
 
 volumes:
+    cvmfs-cache:
+        name: cvmfs-cache
+
     grid-security:
         name: grid-security
 

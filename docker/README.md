@@ -14,10 +14,11 @@ This directory contains everything needed to run the full Production System stac
 | Service             | Container name                       | Description                                                                                           |
 |---------------------|--------------------------------------|-------------------------------------------------------------------------------------------------------|
 | `mariadb`           | `productionsystem-mariadb`           | MariaDB database (exposed on host port `3306`).                                                       |
-| `dirac-daemon`      | `productionsystem-dirac-daemon`      | DIRAC UI and the `dirac-daemon.py` service. Creates the VO proxy and syncs VOMS users on startup.      |
-| `apache`            | `productionsystem-apache`            | HTTPS reverse proxy (host port `443`) that requires a client certificate and forwards to the webapp. |
+| `dirac-daemon`      | `productionsystem-dirac-daemon`      | DIRAC UI and the `dirac-daemon.py` service. Creates the VO proxy and syncs VOMS users on startup.     |
+| `apache`            | `productionsystem-apache`            | HTTPS reverse proxy (host port `443`) that requires a client certificate and forwards to the webapp.  |
 | `webapp`            | `productionsystem-webapp`            | The Production System web application.                                                                |
 | `monitoring-daemon` | `productionsystem-monitoring-daemon` | Monitors and submits requests/jobs.                                                                   |
+| `cvmfs`             | `productionsystem-cvmfs`             | Mounts CVMFS repositories and provides directory listings to the webapp.                              |
 
 Services start in dependency order. `mariadb` and `dirac-daemon` must pass their health checks
 before the services that depend on them start.
@@ -58,18 +59,34 @@ chmod 400 ~/.globus/userkey_unencrypted.pem
 By default the stack looks for `~/.globus/usercert.pem` and `~/.globus/userkey_unencrypted.pem`.
 To use other locations, set `GLOBUS_CERT` and `GLOBUS_KEY` in your `.env` file (see below).
 
-### 4. CVMFS (optional)
+### 4. CVMFS
 
-The `webapp` and `monitoring-daemon` services bind-mount the host's `/cvmfs` read-only into
-their containers. Install and configure [CVMFS](https://cvmfs.readthedocs.io/) on the host
-only if you want the Production System to use software or data from it.
+Set `CVMFS_REPOSITORIES` in `.env` to the comma-separated repositories you need, for example
+`sft.cern.ch,atlas.cern.ch`. The CVMFS service starts with the rest of the stack and does not
+require a CVMFS installation on the host. In production mode, `GIT_BUILD_CONTEXT_REPO` and
+`GIT_BUILD_CONTEXT_BRANCH` must point to a revision containing the CVMFS Dockerfile and
+service, while `GIT_REPO` and `GIT_BRANCH` must point to a revision containing the webapp
+listing client. Development mode uses the local checkout.
 
-If the host does **not** have CVMFS, comment out the following line in **both** the `webapp`
-and `monitoring-daemon` services in `compose.yaml`:
+The CVMFS container mounts the configured repositories internally and serves directory
+listings to the webapp; it does not provide a `/cvmfs`
+filesystem to other containers. Existing authenticated `/cvmfs` requests continue to use
+the webapp for filtering and sorting. The API has no published host port; only attach trusted
+containers to its networks.
 
-```yaml
-            - /cvmfs:/cvmfs:ro # comment out if you don't have CVMFS mounted on the host
-```
+The Docker Engine's Linux host must provide `/dev/fuse` and permit FUSE mounts. The service
+requires `SYS_ADMIN` and disables its AppArmor profile; review these privileges before use.
+Docker Desktop and restrictive security policies may not support this setup; test on the
+intended host. No shared mount or mount propagation setup is needed.
+
+The default `CVMFS_CLIENT_PROFILE=single` is appropriate for a small deployment. Set
+`CVMFS_HTTP_PROXY` to the site proxy when required; `DIRECT` should be used only for a few
+clients. `CVMFS_QUOTA_LIMIT` sets the cache quota in MB. The `cvmfs-cache` volume persists
+the cache across restarts. Repository configuration and public keys for non-standard
+repositories must be supplied to the CVMFS client separately.
+
+The monitoring daemon needs its own host mount only if a workload actually uses CVMFS
+directly.
 
 ### 5. Environment file
 
@@ -96,6 +113,10 @@ then edit it. The available variables are:
 | `MARIADB_PASSWORD`         | `password`                                              | Database user's password.                                                     |
 | `MARIADB_DATABASE`         | `lzprod`                                                | Database name.                                                                |
 | `MARIADB_ROOT_PASSWORD`    | `rootpassword`                                          | MariaDB root password.                                                        |
+| `CVMFS_REPOSITORIES`       | *(required)*                                            | Comma-separated CVMFS repositories to mount.                                  |
+| `CVMFS_CLIENT_PROFILE`     | `single`                                                | CVMFS client profile.                                                         |
+| `CVMFS_HTTP_PROXY`          | *(unset)*                                               | Site HTTP proxy, if required.                                                 |
+| `CVMFS_QUOTA_LIMIT`         | `4000`                                                  | CVMFS cache quota in MB.                                                      |
 
 Variables set in your shell take precedence over those in `.env`.
 
@@ -244,9 +265,10 @@ docker compose up -d
 - **The `dirac-daemon` build fails with `Missing usercert.pem` / `Missing userkey.pem`:**
   check that `GLOBUS_CERT`/`GLOBUS_KEY` point to files that exist and that the key is
   unencrypted.
-- **Errors about mounting `/cvmfs`, or an empty `/cvmfs` in the containers:** CVMFS is not
-  available on the host. Install it, or comment out the `/cvmfs` volume lines (see
-  [CVMFS](#4-cvmfs-optional)).
+- **CVMFS listings return 503:** check `docker compose ps` and `docker compose logs cvmfs`.
+  Verify that the CVMFS container is connected to the outbound network, as well as `/dev/fuse`,
+  mount privileges, repository
+  names, proxy configuration and access to the repository servers.
 - **Services stuck waiting to start:** check the health of `mariadb` and `dirac-daemon` with
   `docker compose ps` and `docker compose logs dirac-daemon`. The DIRAC daemon has to create
   a VO proxy before it reports healthy, which needs a valid grid certificate.

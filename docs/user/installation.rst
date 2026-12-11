@@ -28,8 +28,10 @@ Runtime prerequisites
   DIRAC itself is not installed as a core package dependency.
 * Provide Apache with TLS and client-certificate verification for production
   browser/API access.
-* If the workload uses CVMFS, mount the required repositories on the web host
-  and any other component that needs them.
+* If the workload uses CVMFS, provide the required repositories to each
+  component that needs them. The Docker CVMFS service provides
+  directory listings without a host CVMFS installation; it does not provide
+  filesystem access to other containers.
 
 The Docker DIRAC image currently configures DIRAC 8.0.74 by default. Some DIRAC
 environments use Python 3.11; the REST bridge contains compatibility measures,

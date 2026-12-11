@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 
+import httpx
 from fastapi import APIRouter, Body, HTTPException
 from packaging.version import Version
 
@@ -74,10 +75,28 @@ class CVMFSDirectoryListing(object):
         sort_type = CVMFSDirectoryListing.sort_type_map[sort_type]
 
         target = os.path.join('/cvmfs', path)
-        try:
-            _, dirs, files = next(os.walk(target))
-        except StopIteration:
-            raise HTTPException(404, "Couldn't access '%s'" % target)
+        service_url = os.environ.get('CVMFS_LISTING_URL')
+        if service_url:
+            try:
+                with httpx.Client(timeout=10.0, trust_env=False) as client:
+                    response = client.get(service_url.rstrip('/') + '/list', params={'path': path})
+                if response.status_code == 404:
+                    raise HTTPException(404, "Couldn't access '%s'" % target)
+                if response.status_code == 400:
+                    raise HTTPException(400, "Invalid CVMFS path")
+                response.raise_for_status()
+                listing = response.json()
+                dirs, files = listing['dirs'], listing['files']
+                if (not isinstance(dirs, list) or not isinstance(files, list)
+                        or not all(isinstance(item, str) for item in dirs + files)):
+                    raise ValueError("Invalid directory listing")
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as err:
+                raise HTTPException(503, "CVMFS listing service unavailable") from err
+        else:
+            try:
+                _, dirs, files = next(os.walk(target))
+            except StopIteration:
+                raise HTTPException(404, "Couldn't access '%s'" % target)
 
         output = []
         if list_type in ('dirs', 'all'):

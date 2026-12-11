@@ -2,6 +2,10 @@ name: productionsystem
 
 services:
 
+    cvmfs:
+        build:
+            context: .
+
     apache:
         build:
             context: .
