@@ -1,0 +1,230 @@
+name: productionsystem
+
+# Database credentials shared by the database and every service that connects to it.
+# productionsystem.conf builds its dburl entries from these (as ${MARIADB_*} placeholders).
+x-mariadb-env: &mariadb-env
+    MARIADB_USER: ${MARIADB_USER:-lzprod}
+    MARIADB_PASSWORD: ${MARIADB_PASSWORD:-password}
+    MARIADB_DATABASE: ${MARIADB_DATABASE:-lzprod}
+
+services:
+
+    mariadb:
+        image: mariadb:latest
+        container_name: productionsystem-mariadb
+        restart: unless-stopped
+        healthcheck:
+            # $$ defers expansion to the container's shell, so passwords containing $ (or spaces etc.) work.
+            test: ["CMD-SHELL", "echo 'SELECT 1' | MYSQL_PWD=\"$$MARIADB_PASSWORD\" mariadb -h mariadb -u\"$$MARIADB_USER\""]
+            interval: 30s
+            timeout: 5s
+            retries: 10
+            start_period: 10s
+        env_file: .env
+        networks:
+            - ps_net
+        ports:
+            - 3306:3306
+        # not needed if have .env file but as these take precedence over .env values, this way we can load shell env variables as well
+        # and have them take precidence over .env file values.
+        environment:
+            <<: *mariadb-env
+            MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-rootpassword}
+        volumes:
+            - mariadb-data:/var/lib/mysql
+
+    # postgresdb:
+    #     image: postgres:latest
+    #     restart: unless-stopped
+    #     container_name: productionsystem-db
+    #     healthcheck:
+    #         test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+    #         interval: 5s
+    #         timeout: 5s
+    #         retries: 10
+    #         start_period: 10s
+    #     env_file: .env
+    #     networks:
+    #         - ps_net
+    #     ports:
+    #         - 5432:5432
+    #     environment:
+    #         POSTGRES_USER: ${POSTGRES_USER}
+    #         POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    #         POSTGRES_DB: ${POSTGRES_DB}
+    #     volumes:
+    #         - db-data:/var/lib/postgresql
+
+    cvmfs:
+        build:
+            context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
+            dockerfile: Dockerfile.cvmfs
+        container_name: productionsystem-cvmfs
+        restart: unless-stopped
+        init: true
+        cap_add:
+            - SYS_ADMIN
+        devices:
+            - /dev/fuse:/dev/fuse
+        security_opt:
+            - apparmor:unconfined
+        environment:
+            CVMFS_REPOSITORIES: ${CVMFS_REPOSITORIES:?Set CVMFS_REPOSITORIES to a comma-separated repository list}
+            CVMFS_CLIENT_PROFILE: ${CVMFS_CLIENT_PROFILE:-single}
+            CVMFS_HTTP_PROXY: ${CVMFS_HTTP_PROXY:-}
+            CVMFS_QUOTA_LIMIT: ${CVMFS_QUOTA_LIMIT:-4000}
+        networks:
+            - ps_net
+        healthcheck:
+            test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 60s
+        volumes:
+            - cvmfs-cache:/var/lib/cvmfs
+
+    dirac-daemon:
+        build:
+            context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
+            dockerfile: Dockerfile.diracdaemon
+            target: dirac_daemon_prod
+            args:
+                DIRAC_VERSION: ${DIRAC_VERSION:-8.0.74}
+                GIT_REPO: ${GIT_REPO:-https://github.com/alexanderrichards/ProductionSystem.git}
+                GIT_BRANCH: ${GIT_BRANCH:-master}
+            secrets:
+                - GLOBUS_CERT
+                - GLOBUS_KEY
+        container_name: productionsystem-dirac-daemon
+        restart: unless-stopped
+        healthcheck:
+            test: ["CMD", "curl", "-f", "http://dirac-daemon:18861/health"]
+            interval: 30s
+            timeout: 5s
+            retries: 10
+            start_period: 10s
+        env_file: .env
+        environment: *mariadb-env
+        volumes:
+            - ${GLOBUS_CERT:-${HOME}/.globus/usercert.pem}:/root/.globus/usercert.pem:ro
+            - ${GLOBUS_KEY:-${HOME}/.globus/userkey_unencrypted.pem}:/root/.globus/userkey.pem:ro
+            - grid-security:/root/dirac_ui/diracos/etc/grid-security
+            - tmp-inputsandbox-dir:/tmp  # need to share inputsandbox dir with monitoring daemon
+            - log-data:/root/log  # matches --log-dir in command; writes dirac-daemon.log
+        depends_on:
+            mariadb:
+                condition: service_healthy
+        networks:
+            - ps_net
+        command: ["/root/entrypoint.sh", "/root/dirac_ui/diracos/bin/dirac-daemon.py", "start", "--foreground", "--log-dir", "/root/log"]
+
+    apache:
+        build:
+            context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
+            dockerfile: Dockerfile.apache
+        container_name: productionsystem-apache
+        restart: unless-stopped
+        depends_on:
+            dirac-daemon:
+                condition: service_healthy
+        ports:
+            # - 80:80  # only want cert authorised
+            - 443:443
+        networks:
+            - ps_net
+        volumes:
+            - grid-security:/etc/grid-security:ro
+
+    monitoring-daemon:
+        build:
+            context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
+            dockerfile: Dockerfile.productionsystem
+            target: productionsystem_prod
+            args:
+                PY_VERSION: ${PY_VERSION:-3.14.3-alpine3.23}
+                GIT_REPO: ${GIT_REPO:-https://github.com/alexanderrichards/ProductionSystem.git}
+                GIT_BRANCH: ${GIT_BRANCH:-master}
+        env_file: .env
+        environment: *mariadb-env
+        container_name: productionsystem-monitoring-daemon
+        restart: unless-stopped
+        volumes:
+            - ${GLOBUS_CERT:-${HOME}/.globus/usercert.pem}:/root/.globus/usercert.pem:ro  # needed as monitoring daemon checks that Imperial DIRAC is running. Maybe the dirac daemon should be doing this. 
+            - ${GLOBUS_KEY:-${HOME}/.globus/userkey_unencrypted.pem}:/root/.globus/userkey.pem:ro
+            - grid-security:/etc/grid-security:ro
+            - tmp-inputsandbox-dir:/tmp  # need to share inputsandbox dir with dirac daemon
+            - log-data:/root/log  # matches --log-dir in command; writes monitoring-daemon.log
+            # - /cvmfs:/cvmfs:shared # comment out if you don't have CVMFS mounted on the host - not sure this was ever needed
+        depends_on:
+            dirac-daemon:
+                condition: service_healthy
+            mariadb:
+                condition: service_healthy
+        networks:
+            - ps_net
+        command: ["/root/venv/bin/monitoring-daemon.py", "start", "--foreground", "--log-dir", "/root/log"]
+
+    webapp:
+        build:
+            context: ${GIT_BUILD_CONTEXT_REPO:-https://github.com/alexanderrichards/productionsystem.git}?subdir=docker&branch=${GIT_BUILD_CONTEXT_BRANCH:-master}
+            dockerfile: Dockerfile.productionsystem
+            target: productionsystem_prod
+            args:
+                PY_VERSION: ${PY_VERSION:-3.14.3-alpine3.23}
+                GIT_REPO: ${GIT_REPO:-https://github.com/alexanderrichards/ProductionSystem.git}
+                GIT_BRANCH: ${GIT_BRANCH:-master}
+        container_name: productionsystem-webapp
+        restart: unless-stopped
+        volumes:
+            - log-data:/root/log  # matches --log-dir in command; writes webapp-daemon.log
+            # - /cvmfs:/cvmfs:shared  # used only if CVMFS_LISTING_URL is unset and CVMFS is mounted on the host
+        env_file: .env
+        environment:
+            <<: *mariadb-env
+            CVMFS_LISTING_URL: http://cvmfs:8080  # dont need this or the cvmfs service if CVMFS is mounted on the host
+        depends_on:
+            apache:
+                condition: service_started
+            mariadb:
+                condition: service_healthy
+            cvmfs:
+                condition: service_started
+        # ports:
+        #     - 8080:8080
+        networks:
+            - ps_net
+        command: ["/root/venv/bin/webapp-daemon.py", "start", "-vvv", "--foreground", "--log-dir", "/root/log"]
+
+networks:
+    ps_net:
+        name: productionsystem-net
+
+volumes:
+    cvmfs-cache:
+        name: cvmfs-cache
+
+    grid-security:
+        name: grid-security
+
+    tmp-inputsandbox-dir:
+        name: tmp-inputsandbox-dir
+
+    mariadb-data:
+        name: productionsystem-mariadb-data
+        external: true
+
+    # Daemon logs shared by dirac-daemon, monitoring-daemon and webapp (one file each).
+    # Create once with: docker volume create log-data
+    log-data:
+        name: productionsystem-log-data
+        external: true
+
+    # postgresdb-data:
+    #     name: productionsystem-postgresdb-data
+    #     external: true
+secrets:
+    GLOBUS_CERT:
+        file: ${GLOBUS_CERT:-${HOME}/.globus/usercert.pem}
+    GLOBUS_KEY:
+        file: ${GLOBUS_KEY:-${HOME}/.globus/userkey_unencrypted.pem}
