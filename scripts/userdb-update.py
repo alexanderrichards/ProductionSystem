@@ -14,14 +14,15 @@ import os
 
 import typer
 
-from productionsystem.cli import prepare_options, setup_logging
+from productionsystem.cli import setup_logging
+from productionsystem.config import ConfigSystem
 
 app = typer.Typer(help="Read users from VOMS and update the local database.")
 APP_NAME = "userdb-update"
 DEFAULT_CONFIG = "~/.config/productionsystem/productionsystem.conf"
 
 
-@app.command()
+@app.command(context_settings={"auto_envvar_prefix": "PS_USERDB"})
 def update_users(
         ctx: typer.Context,
         voms: str = typer.Option(
@@ -53,13 +54,12 @@ def update_users(
     from sqlalchemy import exists, or_, select, update  # pylint: disable=import-outside-toplevel
     from sqlalchemy.exc import IntegrityError, SQLAlchemyError  # pylint: disable=import-outside-toplevel
 
-    values = locals()
-    values.pop("ctx")
-    args, cli_args, config_instance, config_path = prepare_options(ctx, "userdb", values, APP_NAME)
-    if args.trusted_cas:
-        args.verify = os.path.expandvars(os.path.expanduser(args.trusted_cas))
-    logger = setup_logging(
-        args, cli_args, config_instance, config_path, log_to_file=False)
+    config = ConfigSystem.setup(cli_arg_context=ctx)
+    logger = setup_logging(cli_arg_context=ctx, config=config, log_to_file=False)
+    args = config.get_section(config.get_section("Core")["app_name"].removesuffix("-update"))
+    if args["trusted_cas"]:
+            args["verify"] = os.path.expandvars(os.path.expanduser(args["trusted_cas"]))
+
 
     # Do work
     ###########################################################################
@@ -76,13 +76,13 @@ def update_users(
     headers = {"Content-Type": "text/xml;charset=UTF-8",
                "SOAPAction": "",
                'X-VOMS-CSRF-GUARD': '1'}
-    cert_key = (os.path.expandvars(os.path.expanduser(args.cert)), os.path.expandvars(os.path.expanduser(args.key)))
-    vomsAdmin = CertClient(os.path.join(args.voms, 'VOMSAdmin?wsdl'),
+    cert_key = (os.path.expandvars(os.path.expanduser(args["cert"])), os.path.expandvars(os.path.expanduser(args["key"])))
+    vomsAdmin = CertClient(os.path.join(args["voms"], 'VOMSAdmin?wsdl'),
                            cert=cert_key,
-                           headers=headers, verify=args.verify)
-    vomsCompat = CertClient(os.path.join(args.voms, 'VOMSCompatibility?wsdl'),
+                           headers=headers, verify=args["verify"])
+    vomsCompat = CertClient(os.path.join(args["voms"], 'VOMSCompatibility?wsdl'),
                             cert=cert_key,
-                            headers=headers, verify=args.verify)
+                            headers=headers, verify=args["verify"])
 
     voms_users_info = vomsAdmin.service.listMembers(vomsAdmin.service.getVOName())
     voms_valid_users = set(vomsCompat.service.getGridmapUsers())
@@ -99,7 +99,7 @@ def update_users(
                         suspended=user_info['DN'] not in voms_valid_users,
                         admin=False) for user_info in voms_users_info}
 
-    registry.SessionRegistry.setup(args.dburl)
+    registry.SessionRegistry.setup(args["dburl"])
     with registry.managed_session() as session:
         db_users = set(session.scalars(select(Users)).all())
 

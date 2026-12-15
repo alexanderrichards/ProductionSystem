@@ -178,11 +178,11 @@ services:
         restart: unless-stopped
         volumes:
             - log-data:/root/log  # matches --log-dir in command; writes webapp-daemon.log
-            # - /cvmfs:/cvmfs:shared  # used only if CVMFS_LISTING_URL is unset and CVMFS is mounted on the host
+            # - /cvmfs:/cvmfs:shared  # used only if PS_CVMFS_LISTING_URL is unset and CVMFS is mounted on the host
         env_file: .env
         environment:
             <<: *mariadb-env
-            CVMFS_LISTING_URL: http://cvmfs:8080  # dont need this or the cvmfs service if CVMFS is mounted on the host
+            PS_CVMFS_LISTING_URL: http://cvmfs:8080  # dont need this or the cvmfs service if CVMFS is mounted on the host
         depends_on:
             apache:
                 condition: service_started

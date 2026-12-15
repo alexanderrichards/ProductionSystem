@@ -28,7 +28,8 @@ def listing_service(tmp_path, monkeypatch):
         thread.join()
 
 
-def test_internal_listing_and_webapp_contract(tmp_path, monkeypatch, listing_service):
+@pytest.mark.parametrize("source", ["environment", "config"])
+def test_internal_listing_and_webapp_contract(tmp_path, monkeypatch, listing_service, source):
     from productionsystem.apache_utils import get_verified_user
     from productionsystem.webapp.services import CVMFSDirectoryListing
 
@@ -37,7 +38,12 @@ def test_internal_listing_and_webapp_contract(tmp_path, monkeypatch, listing_ser
     (tmp_path / "repo" / "v2").mkdir()
     (tmp_path / "repo" / "v1").mkdir()
     (tmp_path / "repo" / "file.txt").write_text("data")
-    monkeypatch.setenv("CVMFS_LISTING_URL", service_url)
+    if source == "environment":
+        monkeypatch.setenv("PS_CVMFS_LISTING_URL", service_url)
+    else:
+        from productionsystem.config import ConfigSystem
+        monkeypatch.delenv("PS_CVMFS_LISTING_URL", raising=False)
+        monkeypatch.setitem(ConfigSystem.get_instance()._config, "cvmfs", {"listing_url": service_url})
 
     app = FastAPI()
     app.include_router(CVMFSDirectoryListing().router(), prefix="/cvmfs")
@@ -84,12 +90,12 @@ def test_remote_failures_are_explicit(monkeypatch, listing_service):
     from productionsystem.webapp.services import CVMFSDirectoryListing
 
     _, service_url = listing_service
-    monkeypatch.setenv("CVMFS_LISTING_URL", service_url)
+    monkeypatch.setenv("PS_CVMFS_LISTING_URL", service_url)
     listing = CVMFSDirectoryListing()
     with pytest.raises(HTTPException) as error:
         listing.post("../outside", None, {"regex": ".*"})
     assert error.value.status_code == 400
-    monkeypatch.setenv("CVMFS_LISTING_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("PS_CVMFS_LISTING_URL", "http://127.0.0.1:1")
     with pytest.raises(HTTPException) as error:
         listing.post("repo", None, {"regex": ".*"})
     assert error.value.status_code == 503
@@ -98,7 +104,7 @@ def test_remote_failures_are_explicit(monkeypatch, listing_service):
 def test_local_mount_still_used_when_service_unconfigured(monkeypatch):
     from productionsystem.webapp.services import CVMFSDirectoryListing
 
-    monkeypatch.delenv("CVMFS_LISTING_URL", raising=False)
+    monkeypatch.delenv("PS_CVMFS_LISTING_URL", raising=False)
     monkeypatch.setattr("os.walk", lambda path: iter([(path, ["v2", "v1"], ["file"])]))
     result = CVMFSDirectoryListing().post(
         "repo", None, {"regex": r"v\d+", "type": "dirs", "sort": True}

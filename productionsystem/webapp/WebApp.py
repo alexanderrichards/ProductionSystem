@@ -33,7 +33,7 @@ class WebApp(Daemonize):
                  socket_port=8080,
                  thread_pool=8,
                  git_schema=GitSchema.GITHUB,
-                 git_token='',
+                 git_access_token='',
                  git_api_base_url="https://api.github.com/repos",
                  extra_jinja2_loader=None,
                  mock_mode=False,
@@ -47,7 +47,7 @@ class WebApp(Daemonize):
             socket_port: TCP port passed to Uvicorn.
             thread_pool: Maximum concurrent Uvicorn connections.
             git_schema: Git provider schema enum or enum name.
-            git_token: Access token used by GitHub/GitLab listing services.
+            git_access_token: Access token used by GitHub/GitLab listing services.
             git_api_base_url: Base URL or local root for git listing services.
             extra_jinja2_loader: Optional additional Jinja2 template loader.
             mock_mode: If True, use dummy credentials and seed mock data.
@@ -60,7 +60,7 @@ class WebApp(Daemonize):
         self._thread_pool = thread_pool
         self._extra_jinja2_loader = extra_jinja2_loader
         self._mock_mode = mock_mode
-        self._git_token = git_token
+        self._git_access_token = git_access_token
         self._git_api_base_url = git_api_base_url
         self._git_schema = git_schema
         if not isinstance(git_schema, GitSchema):
@@ -95,12 +95,12 @@ class WebApp(Daemonize):
         app.include_router(CVMFSDirectoryListing().router(), prefix='/cvmfs')
         git_directory_listing = GitDirectoryListing(api_base_url=self._git_api_base_url,
                                                     schema=self._git_schema,
-                                                    access_token=self._git_token)
+                                                    access_token=self._git_access_token)
         app.include_router(git_directory_listing.router(), prefix='/git')  # legacy routing with path in the URL, can remove this when no longer needed
         app.include_router(git_directory_listing.project_router(), prefix='/gitlistings')
         app.include_router(GitTagListing(api_base_url=self._git_api_base_url,
                                          schema=self._git_schema,
-                                         access_token=self._git_token).router(),
+                                         access_token=self._git_access_token).router(),
                            prefix='/gittags')
         app.include_router(RESTfulAPI.build_router(), prefix='/api')
 

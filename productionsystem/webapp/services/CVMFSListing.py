@@ -14,6 +14,7 @@ from fastapi import APIRouter, Body, HTTPException
 from packaging.version import Version
 
 from productionsystem.apache_utils import VerifiedUser
+from productionsystem.config import getConfig
 from ._http import http_error_handle
 
 
@@ -75,7 +76,7 @@ class CVMFSDirectoryListing(object):
         sort_type = CVMFSDirectoryListing.sort_type_map[sort_type]
 
         target = os.path.join('/cvmfs', path)
-        service_url = os.environ.get('CVMFS_LISTING_URL')
+        service_url = getConfig("cvmfs").get("listing_url", "")
         if service_url:
             try:
                 with httpx.Client(timeout=10.0, trust_env=False) as client:

@@ -22,11 +22,10 @@ HTML, LaTeX, manual-page, Texinfo, and EPUB output settings.
 # import sys
 # sys.path.insert(0, os.path.abspath('.'))
 
-from productionsystem.cli import load_entry_points
 from productionsystem.config import ConfigSystem
 
 config = ConfigSystem.get_instance()
-config.entry_point_map = load_entry_points()[0]
+config.entry_point_map = config._load_entry_points()[0]  # pylint: disable=protected-access
 
 
 # -- Project information -----------------------------------------------------

@@ -6,7 +6,6 @@ package attributes before each test to prevent import-order contamination.
 """
 import pytest
 
-from productionsystem.cli import load_entry_points
 from productionsystem.config import ConfigSystem
 
 
@@ -30,7 +29,7 @@ def config():
     # after the target submodule has already been imported, permanently leaving
     # productionsystem.sql.models.<Name> bound to the raw submodule instead of self-healing to
     # the resolved class.
-    entry_point_map, _projects = load_entry_points()
+    entry_point_map, _projects = config_instance._load_entry_points()  # pylint: disable=protected-access
     config_instance.entry_point_map = entry_point_map
     return config_instance
 

@@ -17,13 +17,20 @@ import os
 import re
 from collections import defaultdict
 from copy import deepcopy
+import importlib.metadata as importmeta
 from os.path import abspath, expanduser, expandvars, realpath
+from typing import Any
 
-from .singleton import singleton
+import typer
+
+from .singleton import singleton, InstantiationError
+from .utils import expand_path
 
 # Matches, in order of preference: an escaped dollar ``$$``, a well-formed
 # ``${NAME}`` placeholder, or any other ``${`` (a malformed placeholder).
 _ENV_PLACEHOLDER = re.compile(r"\$(?:(?P<escape>\$)|\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)\}|(?P<bad>\{))")
+_ENV_VAR_REGEX = re.compile(r"PS_(?P<match_section>[^_]+)_(?P<match_option>.*)")
+_ENTRY_POINT_GROUPS = ('dbmodels', 'monitoring', 'webapp', 'webapp.services')
 
 
 class ConfigEnvironmentError(ValueError):
@@ -152,17 +159,76 @@ class ConfigSystem(object):
     extension entry-point map. Use ``setup`` or ``get_instance`` to access the
     singleton rather than constructing it directly.
     """
-    def __init__(self, configs=None):
-        """
-        Initialise.
-
-        Args:
-            configs: Optional config filename or iterable of filenames to read immediately.
-        """
-        self._config = defaultdict(dict)
+    def __init__(self, cli_arg_context: typer.Context | None = None):
+        self._config: dict[str, dict[str, Any]] = defaultdict(dict)
         self._logger = logging.getLogger(__name__)
-        if configs is not None:
-            self.read(configs)
+        if cli_arg_context is not None:
+            app_name = cli_arg_context.command_path.split()[0].removesuffix(".py")
+            app_config_section = app_name.removesuffix("-daemon").removesuffix("-update")
+
+            raw_parsed_params = cli_arg_context.params
+            raw_all_defaults = {p.name: p.default for p in cli_arg_context.command.params}
+            default_only = dict(set(raw_parsed_params.items()) & set(raw_all_defaults.items()))
+            params_only = dict(set(raw_parsed_params.items()) - set(raw_all_defaults.items()))
+
+            # install CLI defaults
+            self._config[app_config_section] = default_only.copy()
+
+            # read configuration file
+            if ((raw_config_path := raw_parsed_params.get('config')) is not None
+               and os.path.exists((config_path := expand_path(raw_config_path)))):
+                self.read(config_path)
+
+            # read environment variables matching the pattern PS_<SECTION>_<OPTION> and update the config accordingly
+
+            env_var_map = defaultdict(dict)
+            for env_var, env_val in os.environ.items():
+                if (match := _ENV_VAR_REGEX.match(env_var)):
+                    env_var_map[match.group("match_section").lower()][match.group("match_option").lower()] = env_val
+            self.update(env_var_map)
+
+            # update the section with CLI parameters
+            self.update_section(app_config_section, params_only)
+
+            # set up the entry points and validate the extension
+            entry_point_map, projects = self._load_entry_points()
+            extension = self._config[app_config_section].get("extension")
+            if extension is not None and extension not in projects:
+                choices = ", ".join(sorted(projects)) or "none installed"
+                raise typer.BadParameter("Unknown extension %r; available extensions: %s" % (extension, choices),
+                                         param_hint="--extension")
+            self.entry_point_map = entry_point_map
+
+            # Add app name to core but daemonize apps require app_name in their section
+            self.update_option(app_config_section, "app_name", app_name)
+            self.update_option("Core", "app_name", app_name)
+
+    def _load_entry_points(self):
+        """
+        Load ProductionSystem and extension entry points.
+
+        Returns:
+            tuple[dict, set[str]]: Entry-point mapping and names of installed extension projects.
+        """
+        discovered = {}
+        entry_points = importmeta.entry_points()
+
+        # older Python 3.11 compatible code
+        if isinstance(entry_points, dict):
+            entry_points = [ep for group in entry_points.values() for ep in group]
+        # #################################
+
+        for entry_point in entry_points:
+            if entry_point.group in _ENTRY_POINT_GROUPS:
+                project = entry_point.module.split('.')[0]
+                discovered.setdefault(project, {}).setdefault(
+                    entry_point.group, {})[entry_point.name] = entry_point
+
+        entry_point_map = discovered.get('productionsystem', {})
+        projects = set(discovered).difference(('productionsystem',))
+        for project in projects:
+            entry_point_map.update(discovered[project])
+        return entry_point_map, projects
 
     @property
     def config(self):
@@ -219,7 +285,7 @@ class ConfigSystem(object):
         """
         return deepcopy(self._config[section])
 
-    def update_section(self, section, updates):
+    def update_section(self, section: str, updates: dict[str, Any]):
         """
         Update a given section with new values.
 
@@ -227,10 +293,11 @@ class ConfigSystem(object):
             section (str): Configuration section name to update.
             updates (dict): Key-value pairs to update in the section.
         """
-        # As self._config is a defaultdict(dict), no need to check for section existence as referrencing it will automatically create the section if it doesn't exist.
+        # As self._config is a defaultdict(dict), no need to check for section existence as referrencing it will
+        # automatically create the section if it doesn't exist.
         self._config[section].update(updates)
 
-    def update(self, section, key, value):
+    def update_option(self, section: str, key: str, value: Any):
         """
         Update a specific key in a given section.
 
@@ -240,6 +307,52 @@ class ConfigSystem(object):
             value: Value to set for the specified key.
         """
         self._config[section][key] = value
+
+    def update(self, updates: dict[str, dict[str, Any]]):
+        """
+        Update multiple sections with new values.
+
+        Args:
+            updates (dict): Dictionary where keys are section names and values are dictionaries of key-value pairs to update.
+        """
+        for section, section_updates in updates.items():
+            self.update_section(section, section_updates)
+
+    # def setup_from_cli_args(self, section: str, arg_names: list[str], cli_args: dict[str, Any], default_map: dict[str, Any]):
+    #     if not isinstance(section, str):
+    #         raise TypeError("section must be a string.")
+    #     if not isinstance(default_map, dict):
+    #         raise TypeError("default_map must be a dictionary.")
+    #     if not isinstance(cli_args, dict):
+    #         raise TypeError("cli_args must be a dictionary.")
+
+    #     self._config[section] = default_map.copy()
+    #     config_path = expand_path(cli_args.get('config', "~/.config/productionsystem/productionsystem.conf"))
+    
+    #     if os.path.exists(config_path):
+    #         self.read(config_path)
+
+    #     import re
+    #     rr = re.compile(r"PS_(?P<match_section>[^_]+)_(?P<match_option>.*)")
+    #     env_var_map = defaultdict(dict)
+    #     for env_var, env_val in os.environ.items():
+    #         if (match := rr.match(env_var)):
+    #             env_var_map[match.group("match_section").lower()][match.group("match_option").lower()] = env_val
+    #     self.update(env_var_map)
+    #     self.update_section(section, cli_args)
+
+
+    #     entry_point_map, projects = load_entry_points()
+    #     extension = cli_args.get('extension')
+    #     if extension is not None and extension not in projects:
+    #         choices = ", ".join(sorted(projects)) or "none installed"
+    #         raise typer.BadParameter(
+    #             "Unknown extension %r; available extensions: %s" % (extension, choices),
+    #             param_hint="--extension",
+    #         )
+    #     self.entry_point_map = entry_point_map
+    #     cli_args['app_name'] = app_name
+  
 
     def read(self, filenames, ignore_errors=False):
         """
@@ -300,21 +413,21 @@ def getConfig(section):  # pylint: disable=invalid-name
     return ConfigSystem.get_instance().get_section(section)  # pylint: disable=no-member
 
 
-def resolve_git_settings(config, *, schema=None, api_base_url=None, token=None):
-    """Resolve explicit overrides, environment, section values, then defaults."""
-    from .git_client import DEFAULT_GITHUB_API_BASE_URL, DEFAULT_GITLAB_API_BASE_URL, GitSchema
+# def resolve_git_settings(config, *, schema=None, api_base_url=None, token=None):
+#     """Resolve explicit overrides, environment, section values, then defaults."""
+#     from .git_client import DEFAULT_GITHUB_API_BASE_URL, DEFAULT_GITLAB_API_BASE_URL, GitSchema
 
-    schema = schema if schema is not None else os.environ.get("GIT_SCHEMA", config.get("schema", "GITHUB"))
-    try:
-        schema = schema if isinstance(schema, GitSchema) else GitSchema[schema.upper()]
-    except (KeyError, AttributeError):
-        raise ValueError("Unsupported Git schema") from None
-    default_url = DEFAULT_GITLAB_API_BASE_URL if schema is GitSchema.GITLAB else DEFAULT_GITHUB_API_BASE_URL
-    if schema is GitSchema.LOCAL:
-        default_url = None
-    api_base_url = api_base_url if api_base_url is not None else os.environ.get(
-        "GIT_API_BASE_URL", config.get("api_base_url", default_url))
-    if api_base_url is None:
-        raise ValueError("LOCAL Git provider requires an API base directory")
-    token = token if token is not None else os.environ.get("GIT_PA_TOKEN", config.get("access_token", ""))
-    return api_base_url, schema, token
+#     schema = schema if schema is not None else os.environ.get("GIT_SCHEMA", config.get("schema", "GITHUB"))
+#     try:
+#         schema = schema if isinstance(schema, GitSchema) else GitSchema[schema.upper()]
+#     except (KeyError, AttributeError):
+#         raise ValueError("Unsupported Git schema") from None
+#     default_url = DEFAULT_GITLAB_API_BASE_URL if schema is GitSchema.GITLAB else DEFAULT_GITHUB_API_BASE_URL
+#     if schema is GitSchema.LOCAL:
+#         default_url = None
+#     api_base_url = api_base_url if api_base_url is not None else os.environ.get(
+#         "GIT_API_BASE_URL", config.get("api_base_url", default_url))
+#     if api_base_url is None:
+#         raise ValueError("LOCAL Git provider requires an API base directory")
+#     token = token if token is not None else os.environ.get("GIT_PA_TOKEN", config.get("access_token", ""))
+#     return api_base_url, schema, token

@@ -10,17 +10,51 @@ All four command-line applications default to
 their defaults, which can accidentally point different processes at different
 SQLite databases. Use explicit absolute paths in managed services.
 
-For options present on the selected command:
+The intended precedence for options present on the selected command is:
 
 #. An explicitly supplied CLI value wins.
-#. Otherwise, a matching key in that command's INI section overrides the
-   command default.
+#. Otherwise, a matching environment variable overrides the INI value.
+#. Otherwise, a matching key in the INI section overrides the command default.
 #. Otherwise, the built-in default is used.
 
-Additional sections such as ``parametricjobs`` are read directly by application
-code. ``monitoring.dirac_api_url`` is also read directly by the internal REST
-client: there is currently no ``--dirac-api-url`` option on the monitoring
-command. Set that URL in the file, even if an older example suggests a CLI flag.
+For settings without a CLI option, the intended order is environment variable,
+INI value, then default. Both kinds of setting use ``PS_<SECTION>_<KEY>``.
+Uppercase the section and key, replacing hyphens with underscores. For example:
+
+* ``PS_WEBAPP_SOCKET_PORT`` corresponds to ``[webapp] socket_port``.
+* ``PS_PARAMETRICJOBS_RESCHEDULES`` overrides ``[parametricjobs] reschedules``.
+* ``PS_MONITORING_DIRAC_API_URL`` overrides ``[monitoring] dirac_api_url``.
+* ``PS_WEBAPP_CONFIG`` selects the webapp INI file unless ``--config`` is
+  supplied. Use the corresponding command section for other applications.
+
+Git options use their shared ``[git]`` keys: ``PS_GIT_SCHEMA``,
+``PS_GIT_API_BASE_URL`` and ``PS_GIT_ACCESS_TOKEN``. The optional
+CVMFS listing URL uses ``PS_CVMFS_LISTING_URL`` for ``[cvmfs] listing_url``.
+The old ``GIT_SCHEMA``, ``GIT_API_BASE_URL``, ``GIT_PA_TOKEN`` and
+``CVMFS_LISTING_URL`` names are no longer read. Move Git settings from
+``[webapp]`` or ``[monitoring]`` to ``[git]``, renaming ``git_schema`` to
+``schema``, ``git_api_base_url`` to ``api_base_url``, and ``git_token`` to
+``access_token``. Replace the former ``--git-token`` option with
+``--git-access-token``.
+
+.. warning::
+
+   The precedence and Git configuration above are not yet reliable. Explicit
+   CLI values equal to their defaults can lose precedence, and values read
+   directly from the environment remain strings. Unset webapp Git options
+   remain ``None`` instead of receiving provider defaults, and monitoring's
+   CLI Git overrides do not update the shared ``[git]`` section. Environment
+   overrides are loaded during CLI initialization, not by a standalone
+   ``ConfigSystem``.
+   In particular, ``PS_DIRAC_CONFIG`` does not select the file for the DIRAC
+   stop command. The current environment parser also cannot distinguish
+   underscores in section names from the section/key separator.
+
+Typer converts environment values for CLI options when it parses them, but the
+configuration merge can subsequently replace them with raw strings. Other
+environment values are stored as strings without type conversion.
+Extensions can retrieve sections with ``ConfigSystem.get_instance().get_section``
+or ``getConfig``; both return dictionaries.
 
 INI values are Python literals
 ------------------------------
@@ -54,13 +88,15 @@ Replace the VOMS URL and trust paths as needed:
 
 .. code-block:: ini
 
+   [git]
+   schema = "GITHUB"
+   api_base_url = "https://api.github.com/repos"
+
    [webapp]
    dburl = "sqlite:////srv/productionsystem/data/requests.db"
    socket_host = "127.0.0.1"
    socket_port = 8080
    thread_pool = 8
-   git_schema = "GITHUB"
-   git_api_base_url = "https://api.github.com/repos"
    pid_file = "/srv/productionsystem/run/webapp.pid"
    log_dir = "/srv/productionsystem/log"
    verbose = 1
@@ -149,15 +185,15 @@ Web application settings
    Default 8. Despite the historical name, this is currently passed to Uvicorn
    as ``limit_concurrency``; it is not a configured number of worker threads.
 
-``git_schema``
-   Case-sensitive enum name: ``GITHUB`` (default), ``GITLAB``, or ``LOCAL``.
+``schema`` in ``[git]`` / ``--git-schema``
+   Enum name: ``GITHUB`` (intended default), ``GITLAB``, or ``LOCAL``.
 
-``git_api_base_url``
-   Provider API base. The GitHub default is ``https://api.github.com/repos``.
+``api_base_url`` in ``[git]`` / ``--git-api-base-url``
+   Provider API base. The intended GitHub default is ``https://api.github.com/repos``.
    For GitLab, supply the API root ending in ``/api/v4``. For ``LOCAL``, supply
    the directory holding ``owner/repository`` checkouts.
 
-``git_token``
+``access_token`` in ``[git]`` / ``--git-access-token``
    Optional provider token. GitHub uses an Authorization token header; GitLab
    uses Private-Token. Local repository mode does not need a provider token.
 

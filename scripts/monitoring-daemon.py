@@ -12,7 +12,7 @@ import os
 
 import typer
 
-from productionsystem.cli import log_fds, prepare_options, setup_logging, stop_daemon
+from productionsystem.cli import log_fds, setup_logging, stop_daemon
 from productionsystem.config import ConfigSystem
 
 app = typer.Typer(help="Run the job monitoring daemon.", no_args_is_help=True)
@@ -30,7 +30,7 @@ def stop(args, *, logger):
         args: Prepared CLI options containing PID file and monitoring settings.
         logger: Logger used for daemon lifecycle messages.
     """
-    stop_daemon(args.pid_file, logger)
+    stop_daemon(args["pid_file"], logger)
 
 
 def start(args, *, logger):
@@ -42,8 +42,8 @@ def start(args, *, logger):
         logger: Logger passed to the monitoring daemon.
     """
     # Modify the verify arg based on trusted_cas path
-    if args.trusted_cas:
-        args.verify = args.trusted_cas
+    if args["trusted_cas"]:
+        args["verify"] = os.path.expandvars(os.path.expanduser(args["trusted_cas"]))
 
     # Dynamic imports to module level
     ###########################################################################
@@ -56,15 +56,15 @@ def start(args, *, logger):
 
     # Daemon setup
     ###########################################################################
-    MonitoringDaemon(dburl=args.dburl,
-                     delay=args.frequency,
-                     cert=(args.cert, args.key),
-                     verify=args.verify,
-                     app=args.app_name,
-                     pid=args.pid_file,
+    MonitoringDaemon(dburl=args["dburl"],
+                     delay=args["frequency"],
+                     cert=(args["cert"], args["key"]),
+                     verify=args["verify"],
+                     app=args["app_name"],
+                     pid=args["pid_file"],
                      logger=logger,
                      keep_fds=log_fds(),
-                     foreground=args.foreground).start()
+                     foreground=args["foreground"]).start()
 
 
 def _run(ctx, values, action, log_to_file=False):
@@ -79,14 +79,26 @@ def _run(ctx, values, action, log_to_file=False):
             foreground); if False, log to stderr only.
     """
     values.pop("ctx", None)
-    args, cli_values, config_instance, config_path = prepare_options(
-        ctx, "monitoring", values, APP_NAME)
-    logger = setup_logging(
-        args, cli_values, config_instance, config_path, log_to_file=log_to_file)
-    action(args, logger=logger)
+    config = ConfigSystem.setup(cli_arg_context=ctx)
+    logger = setup_logging(cli_arg_context=ctx, config=config, log_to_file=log_to_file)
+    # fix for the fact that git args are stored in git section of the config system
+    cli_section = config.get_section("Core")["app_name"].removesuffix("-daemon")
+    cli_args = config.get_section(cli_section)
+    if "git" not in config.config:  # neither from config file [git] section nor PS_GIT_* env var
+        config.update_section("git", {
+            "schema": cli_args["git_schema"],
+            "api_base_url": cli_args["git_api_base_url"],
+            "access_token": cli_args["git_access_token"]
+        })
+    else:  # has come from config file [git] section or PS_GIT_* env var so just add CLI options on top.
+        params_only = dict(set(ctx.params.items()) - set({p.name: p.default for p in ctx.command.params}.items()))
+        # update the git section with CLI parameters
+        config.update_section("git", {k.replace("git_", ""): v for k, v in params_only.items() if k.startswith("git_")})
+        config.update_section(cli_section, {"git_" + k: v for k, v in config.get_section("git").items()})
+    action(args=config.get_section(cli_section), logger=logger)
 
 
-@app.command("start")
+@app.command("start", context_settings={"auto_envvar_prefix": "PS_MONITORING"})
 def start_command(
         ctx: typer.Context,
         frequency: int = typer.Option(5, "-f", "--frequency", help="Polling frequency in minutes."),
@@ -96,13 +108,12 @@ def start_command(
         cert: str = typer.Option(os.path.expanduser("~/.globus/usercert.pem")),
         key: str = typer.Option(os.path.expanduser("~/.globus/userkey.pem")),
         verbose: int = typer.Option(0, "-v", "--verbose", count=True),
-        dburl: str = typer.Option(
-            "sqlite:///" + os.path.join(os.getcwd(), "requests.db"), "-d", "--dburl"),
+        dburl: str = typer.Option("sqlite:///" + os.path.join(os.getcwd(), "requests.db"), "-d", "--dburl"),
         verify: bool = typer.Option(False, help="Verify the DIRAC server."),
         trusted_cas: str = typer.Option("", help="Trusted CA bundle or directory."),
-        git_schema: str | None = typer.Option(None, help="Override the configured Git provider."),
-        git_api_base_url: str | None = typer.Option(None, help="Override the configured Git API URL or local root."),
-        git_token: str | None = typer.Option(None, help="Override the configured Git access token."),
+        git_schema: str | None = typer.Option(None, envvar="PS_GIT_SCHEMA", help="Override the configured Git provider."),
+        git_api_base_url: str | None = typer.Option(None, envvar="PS_GIT_API_BASE_URL", help="Override the configured Git API URL or local root."),
+        git_access_token: str | None = typer.Option(None, envvar="PS_GIT_ACCESS_TOKEN", help="Override the configured Git access token."),
         foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
         extension: str | None = typer.Option(None, help="Activate an installed extension."),
 ):
@@ -123,14 +134,14 @@ def start_command(
         trusted_cas: CA bundle or directory overriding ``verify`` when provided.
         git_schema: Optional Git provider override.
         git_api_base_url: Optional Git API URL or local directory override.
-        git_token: Optional Git access token override.
+        git_access_token: Optional Git access token override.
         foreground: If True, do not fork, and log to stderr as well as the log file.
         extension: Optional installed extension name to activate.
     """
     _run(ctx, locals(), start, log_to_file=True)
 
 
-@app.command("stop")
+@app.command("stop", context_settings={"auto_envvar_prefix": "PS_MONITORING"})
 def stop_command(
         ctx: typer.Context,
         pid_file: str = typer.Option(DEFAULT_PID_FILE, "-p", "--pid-file"),

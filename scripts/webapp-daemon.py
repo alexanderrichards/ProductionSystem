@@ -12,7 +12,7 @@ import os
 
 import typer
 
-from productionsystem.cli import log_fds, prepare_options, setup_logging, stop_daemon
+from productionsystem.cli import log_fds, setup_logging, stop_daemon
 from productionsystem.config import ConfigSystem
 
 app = typer.Typer(help="Run the Production web server.", no_args_is_help=True)
@@ -30,7 +30,7 @@ def stop(args, *, logger):
         args: Prepared CLI options containing PID file and web server settings.
         logger: Logger used for daemon lifecycle messages.
     """
-    stop_daemon(args.pid_file, logger)
+    stop_daemon(args["pid_file"], logger)
 
 
 def start(args, *, logger):
@@ -43,9 +43,9 @@ def start(args, *, logger):
     """
     # Force clean local DB for mock-mode
     ###########################################################################
-    if args.mock_mode:
+    if args["mock_mode"]:
         dbpath = os.path.join(os.getcwd(), 'requests.db')
-        args.dburl = "sqlite:///" + dbpath
+        args["dburl"] = "sqlite:///" + dbpath
         if os.path.exists(dbpath):
             os.remove(dbpath)
 
@@ -68,26 +68,26 @@ def start(args, *, logger):
 
     # Daemon setup
     ###########################################################################
-    WebApp(dburl=args.dburl,
-           socket_host=args.socket_host,
-           socket_port=args.socket_port,
-           thread_pool=args.thread_pool,
-           git_schema=args.git_schema,
-           git_token=args.git_token,
-           git_api_base_url=args.git_api_base_url,
+    WebApp(dburl=args["dburl"],
+           socket_host=args["socket_host"],
+           socket_port=args["socket_port"],
+           thread_pool=args["thread_pool"],
+           git_schema=args["git_schema"],
+           git_access_token=args["git_access_token"],
+           git_api_base_url=args["git_api_base_url"],
            extra_jinja2_loader=extra_jinja2_loader,
-           mock_mode=args.mock_mode,
-           app=args.app_name,
-           pid=args.pid_file,
+           mock_mode=args["mock_mode"],
+           app=args["app_name"],
+           pid=args["pid_file"],
            logger=logger,
            keep_fds=log_fds(),
-           foreground=args.foreground).start()
+           foreground=args["foreground"]).start()
 
 
 def _run(ctx, values, action, log_to_file=False):
     """
     Run a web application daemon lifecycle action with parsed CLI values.
-    
+
     Args:
         ctx: Typer context used when applying config-file defaults.
         values: Parsed command option values.
@@ -96,17 +96,27 @@ def _run(ctx, values, action, log_to_file=False):
             foreground); if False, log to stderr only.
     """
     values.pop("ctx", None)
-    args, cli_values, config_instance, config_path = prepare_options(
-        ctx, "webapp", values, APP_NAME)
-    logger = setup_logging(
-        args, cli_values, config_instance, config_path, log_to_file=log_to_file)
-    from pprint import pformat
-    logger.debug("Prepared options: %s", pformat(locals()))
-    logger.info("Starting action: %s with args: %s", action.__name__, args)
-    action(args, logger=logger)
+    config = ConfigSystem.setup(cli_arg_context=ctx)
+    logger = setup_logging(cli_arg_context=ctx, config=config, log_to_file=log_to_file)
+
+    # fix for the fact that git args are stored in git section of the config system
+    cli_section = config.get_section("Core")["app_name"].removesuffix("-daemon")
+    cli_args = config.get_section(cli_section)
+    if "git" not in config.config:  # neither from config file [git] section nor PS_GIT_* env var
+        config.update_section("git", {
+            "schema": cli_args["git_schema"],
+            "api_base_url": cli_args["git_api_base_url"],
+            "access_token": cli_args["git_access_token"]
+        })
+    else:  # has come from config file [git] section or PS_GIT_* env var so just add CLI options on top.
+        params_only = dict(set(ctx.params.items()) - set({p.name: p.default for p in ctx.command.params}.items()))
+        # update the git section with CLI parameters
+        config.update_section("git", {k.replace("git_", ""): v for k, v in params_only.items() if k.startswith("git_")})
+        config.update_section(cli_section, {"git_" + k: v for k, v in config.get_section("git").items()})
+    action(args=config.get_section(cli_section), logger=logger)
 
 
-@app.command("start")
+@app.command("start", context_settings={"auto_envvar_prefix": "PS_WEBAPP"})
 def start_command(
         ctx: typer.Context,
         verbose: int = typer.Option(0, "-v", "--verbose", count=True),
@@ -116,9 +126,9 @@ def start_command(
         socket_host: str = typer.Option("0.0.0.0", help="Host address to listen on."),
         socket_port: int = typer.Option(8080, help="Port to listen on."),
         thread_pool: int = typer.Option(8, help="Number of server threads."),
-        git_schema: str = typer.Option("GITHUB", help="Git service schema."),
-        git_api_base_url: str = typer.Option("https://api.github.com/repos", help="Git API base URL."),
-        git_token: str = typer.Option("", help="Git API access token."),
+        git_schema: str | None = typer.Option(None, envvar="PS_GIT_SCHEMA", help="Git service schema."),
+        git_api_base_url: str | None = typer.Option(None, envvar="PS_GIT_API_BASE_URL", help="Git API base URL."),
+        git_access_token: str | None = typer.Option(None, envvar="PS_GIT_ACCESS_TOKEN", help="Git API access token."),
         pid_file: str = typer.Option(DEFAULT_PID_FILE, "-p", "--pid-file"),
         config: str = typer.Option(DEFAULT_CONFIG, "-c", "--config"),
         foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
@@ -138,7 +148,7 @@ def start_command(
         thread_pool: Maximum concurrent Uvicorn connections.
         git_schema: Git provider schema name.
         git_api_base_url: Base URL or local root used by git listing services.
-        git_token: Access token used by GitHub/GitLab listing services.
+        git_access_token: Access token used by GitHub/GitLab listing services.
         pid_file: Path to the daemon PID file.
         config: Path to the ProductionSystem configuration file.
         foreground: If True, do not fork, and log to stderr as well as the log file.
@@ -148,7 +158,7 @@ def start_command(
     _run(ctx, locals(), start, log_to_file=True)
 
 
-@app.command("stop")
+@app.command("stop", context_settings={"auto_envvar_prefix": "PS_WEBAPP"})
 def stop_command(
         ctx: typer.Context,
         verbose: int = typer.Option(0, "-v", "--verbose", count=True),

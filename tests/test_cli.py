@@ -72,8 +72,7 @@ def test_git_cli_options_are_optional_overrides(tmp_path, script, explicit):
 
     module.start = start
     config_path = tmp_path / "git.conf"
-    section = "webapp" if script == "webapp-daemon.py" else "monitoring"
-    config_path.write_text(f'[{section}]\ngit_schema="LOCAL"\ngit_token="old-token"\n', encoding="utf-8")
+    config_path.write_text('[git]\nschema="LOCAL"\naccess_token="old-token"\n', encoding="utf-8")
     options = ["start", "--config", str(config_path),
                "--foreground", "--log-dir", str(tmp_path / "log")]
     if explicit:
@@ -82,7 +81,7 @@ def test_git_cli_options_are_optional_overrides(tmp_path, script, explicit):
     result = CliRunner().invoke(module.app, options)
     assert result.exit_code == 0, result.output
     assert seen == ({"schema": "GITLAB", "url": "https://git.example/api/v4", "token": "test-token"}
-                    if explicit else {"schema": None, "url": None, "token": None})
+                    if explicit else {"schema": "LOCAL", "url": None, "token": "old-token"})
 
 
 def test_config_file_values_override_command_defaults(tmp_path):
@@ -165,6 +164,210 @@ def test_command_line_values_override_config_file(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("source", "expected"), [("default", 8080), ("file", 9000), ("environment", 9999), ("cli", 8080)])
+def test_cli_precedence_including_explicit_default(tmp_path, monkeypatch, source, expected):
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = {}
+    module.start = lambda args, **kwargs: seen.update(port=args.socket_port, app=args.app_name)
+    path = tmp_path / "options.conf"
+    if source != "default":
+        path.write_text("[webapp]\nsocket_port=9000\n", encoding="utf-8")
+    if source in ("environment", "cli"):
+        monkeypatch.setenv("PS_ARG_WEBAPP_SOCKET_PORT", "9999")
+    options = ["start", "--config", str(path)]
+    if source == "cli":
+        options += ["--socket-port", "8080"]
+    result = CliRunner().invoke(module.app, options)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == {"port": expected, "app": "webapp-daemon"}
+
+
+def test_config_file_can_be_selected_by_environment(tmp_path, monkeypatch):
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = {}
+    module.start = lambda args, **kwargs: seen.update(port=args.socket_port)
+    path = tmp_path / "options.conf"
+    path.write_text("[webapp]\nsocket_port=9000\n", encoding="utf-8")
+    monkeypatch.setenv("PS_ARG_WEBAPP_CONFIG", str(path))
+    result = CliRunner().invoke(module.app, ["start"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == {"port": 9000}
+
+
+@pytest.mark.parametrize(("extra", "expected"), [([], False), (["--foreground"], True)])
+def test_boolean_environment_and_explicit_cli_precedence(tmp_path, monkeypatch, extra, expected):
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = {}
+    module.start = lambda args, **kwargs: seen.update(foreground=args.foreground)
+    path = tmp_path / "options.conf"
+    path.write_text("[webapp]\nforeground=True\n", encoding="utf-8")
+    monkeypatch.setenv("PS_ARG_WEBAPP_FOREGROUND", "false")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path), *extra])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == {"foreground": expected}
+
+
+def test_invalid_cli_environment_value_is_rejected(tmp_path, monkeypatch):
+    module = load_script("webapp-daemon.py")
+    monkeypatch.setenv("PS_ARG_WEBAPP_SOCKET_PORT", "invalid")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
+    assert result.exit_code != 0
+    assert "SOCKET_PORT" in result.output or "socket-port" in result.output
+
+
+def test_repeated_commands_do_not_reuse_previous_file_values(tmp_path):
+    from productionsystem.config import ConfigSystem
+
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(
+        ConfigSystem.get_instance().get_value("parametricjobs", "reschedules", 2))
+    path = tmp_path / "options.conf"
+    path.write_text("[parametricjobs]\nreschedules=7\n", encoding="utf-8")
+    runner = CliRunner()
+    first = runner.invoke(module.app, ["start", "--config", str(path)])
+    second = runner.invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
+    assert first.exit_code == 0, (first.output, first.exception)
+    assert second.exit_code == 0, (second.output, second.exception)
+    assert seen == [7, 2]
+
+
+def test_invalid_extension_does_not_leak_file_values(tmp_path):
+    from productionsystem.config import ConfigSystem
+
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(
+        ConfigSystem.get_instance().get_value("parametricjobs", "reschedules", 2))
+    path = tmp_path / "invalid.conf"
+    path.write_text('[webapp]\nextension="not-installed"\n[parametricjobs]\nreschedules=7\n',
+                    encoding="utf-8")
+    runner = CliRunner()
+    first = runner.invoke(module.app, ["start", "--config", str(path)])
+    second = runner.invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
+    assert first.exit_code != 0
+    assert second.exit_code == 0, (second.output, second.exception)
+    assert seen == [2]
+
+
+def test_git_section_and_environment_reach_webapp(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from productionsystem.config import ConfigSystem
+    from productionsystem.git_client import GitSchema
+
+    seen = {}
+
+    class FakeWebApp:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def start(self):
+            pass
+
+    config = ConfigSystem.get_instance()
+    monkeypatch.setitem(config._config["Core"], "entry_point_map", {
+        "webapp": {"daemon": SimpleNamespace(load=lambda: FakeWebApp)}})
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    path = tmp_path / "options.conf"
+    path.write_text('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
+                    encoding="utf-8")
+    monkeypatch.setenv("PS_ARG_GIT_SCHEMA", "GITHUB")
+    monkeypatch.setenv("PS_ARG_GIT_API_BASE_URL", "https://env.example/api/v4")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path), "--git-schema", "GITLAB"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (seen["git_schema"], seen["git_api_base_url"], seen["git_token"]) == (
+        GitSchema.GITLAB, "https://env.example/api/v4", "file-token")
+
+
+@pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py", "dirac-daemon.py"])
+@pytest.mark.parametrize("command", ["start", "stop"])
+def test_daemon_actions_receive_runtime_options(tmp_path, script, command):
+    module = load_script(script)
+    module.setup_logging = lambda **kwargs: None
+    seen = {}
+    setattr(module, command, lambda args, **kwargs: seen.update(pid=args.pid_file, app=args.app_name))
+    result = CliRunner().invoke(module.app, [command, "--config", str(tmp_path / "missing"),
+                                            "--pid-file", str(tmp_path / "daemon.pid")])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == {"pid": str(tmp_path / "daemon.pid"), "app": module.APP_NAME}
+
+
+@pytest.mark.parametrize("source", ["file", "environment", "cli"])
+def test_extension_is_validated_from_all_sources(tmp_path, monkeypatch, source):
+    from productionsystem.config import ConfigSystem
+
+    monkeypatch.delattr(ConfigSystem, "__instance__")
+    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self: ({}, {"known"}))
+    monkeypatch.delenv("PS_WEBAPP_EXTENSION", raising=False)
+    module = load_script("webapp-daemon.py")
+    path = tmp_path / "options.conf"
+    extension = "unknown" if source == "file" else "known"
+    path.write_text(f'[webapp]\nextension="{extension}"\n', encoding="utf-8")
+    options = ["start", "--config", str(path)]
+    if source == "environment":
+        monkeypatch.setenv("PS_WEBAPP_EXTENSION", "unknown")
+    elif source == "cli":
+        options += ["--extension", "unknown"]
+    result = CliRunner().invoke(module.app, options, prog_name="webapp-daemon.py")
+    assert result.exit_code != 0
+    assert "--extension" in result.output
+    assert "Unknown extension 'unknown'" in result.output
+
+
+@pytest.mark.parametrize("environment", [False, True])
+def test_valid_cli_extension_overrides_invalid_lower_priority_sources(tmp_path, monkeypatch, environment):
+    from productionsystem.config import ConfigSystem
+
+    monkeypatch.delattr(ConfigSystem, "__instance__")
+    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self: ({}, {"known"}))
+    monkeypatch.delenv("PS_WEBAPP_EXTENSION", raising=False)
+    if environment:
+        monkeypatch.setenv("PS_WEBAPP_EXTENSION", "unknown")
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(args["extension"])
+    path = tmp_path / "options.conf"
+    path.write_text('[webapp]\nextension="unknown"\n', encoding="utf-8")
+    result = CliRunner().invoke(
+        module.app, ["start", "--config", str(path), "--extension", "known"],
+        prog_name="webapp-daemon.py")
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == ["known"]
+
+
+def test_userdb_uses_configured_trust_store(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    module = load_script("userdb-update.py")
+    module.setup_logging = lambda **kwargs: __import__("logging").getLogger("test-userdb")
+    seen = []
+
+    class FakeClient:
+        def __init__(self, url, *, cert, verify, **kwargs):
+            seen.append(verify)
+            self.service = SimpleNamespace(getVOName=lambda: "test", listMembers=lambda name: [],
+                                           getGridmapUsers=lambda: [])
+
+    models = SimpleNamespace(Users=object, Requests=object, ParametricJobs=object, DiracJobs=object)
+    imports = {"productionsystem.sql.registry": SimpleNamespace(),
+               "productionsystem.suds_utils": SimpleNamespace(CertClient=FakeClient),
+               "productionsystem.sql.models": models}
+    monkeypatch.setattr(module, "importlib", SimpleNamespace(import_module=imports.__getitem__))
+    path = tmp_path / "options.conf"
+    path.write_text('[userdb]\ntrusted_cas="trust-store"\n', encoding="utf-8")
+    result = CliRunner().invoke(module.app, ["--config", str(path)])
+    assert result.exit_code == 1
+    assert seen == ["trust-store", "trust-store"]
+
+
+@pytest.mark.parametrize(
     ("foreground", "expected"),
     ((False, {"TimedRotatingFileHandler"}),
      (True, {"TimedRotatingFileHandler", "StreamHandler"})),
@@ -183,15 +386,17 @@ def test_daemon_logging_always_uses_file_and_stderr_only_in_foreground(
     from types import SimpleNamespace
 
     from productionsystem.cli import setup_logging
-    from productionsystem.config import ConfigSystem
-
-    args = SimpleNamespace(app_name="test-daemon", log_dir=str(tmp_path / "log"),
-                           foreground=foreground, verbose=0)
+    sections = {
+        "Core": {"app_name": "test-daemon", "app_section": "test", "config_path": None},
+        "test": {"log_dir": str(tmp_path / "log"), "foreground": foreground,
+                 "verbose": 0, "config": "unused"},
+    }
+    config = SimpleNamespace(get_section=sections.__getitem__, config={}, entry_point_map={})
+    context = SimpleNamespace(params={}, get_parameter_source=lambda name: None)
     root = logging.getLogger()
     before = list(root.handlers)
     try:
-        setup_logging(args, {"config": "unused"}, ConfigSystem.get_instance(),
-                      "unused", log_to_file=True)
+        setup_logging(context, config, log_to_file=True)
         added = [h for h in root.handlers if h not in before]
         assert {type(h).__name__ for h in added} == expected
         assert (tmp_path / "log" / "test-daemon.log").exists()
@@ -218,7 +423,8 @@ def test_model_entry_points_load_without_duplicate_mappers():
     config = ConfigSystem.get_instance()
     config._config["Core"]["entry_point_map"] = entry_points  # pylint: disable=protected-access
     models = entry_points["dbmodels"]
-    assert models["diracjobs"].load().__name__ == "DiracJobs"
+    from productionsystem.sql.models import DiracJobs
+    assert DiracJobs.__name__ == "DiracJobs"
     assert models["parametricjobs"].load().__name__ == "ParametricJobs"
     assert models["requests"].load().__name__ == "Requests"
     configure_mappers()

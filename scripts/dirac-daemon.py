@@ -17,7 +17,8 @@ import unittest.mock as mock
 
 import typer
 
-from productionsystem.cli import log_fds, prepare_options, setup_logging, stop_daemon
+from productionsystem.cli import log_fds, setup_logging, stop_daemon
+from productionsystem.config import ConfigSystem
 
 app = typer.Typer(help="Run the DIRAC environment daemon.", no_args_is_help=True)
 APP_NAME = "dirac-daemon"
@@ -34,7 +35,7 @@ def stop(args, *, logger):
         args: Prepared CLI options containing PID file, DIRAC address, and daemon flags.
         logger: Logger used for daemon lifecycle messages.
     """
-    stop_daemon(args.pid_file, logger)
+    stop_daemon(args["pid_file"], logger)
 
 
 def start(args, *, logger):
@@ -45,7 +46,7 @@ def start(args, *, logger):
         args: Prepared CLI options used to configure and start the DIRAC daemon.
         logger: Logger passed to the daemon instance.
     """
-    if args.mock_mode:
+    if args["mock_mode"]:
         mock.patch.dict(sys.modules, {"DIRAC": mock.MagicMock(),
                                       "DIRAC.Core": mock.MagicMock(),
                                       "DIRAC.Core.Base": mock.MagicMock(),
@@ -85,12 +86,12 @@ def start(args, *, logger):
 
     # Daemon setup
     ###########################################################################
-    DiracDaemon(address=(args.api_host, args.api_port),
-                app=args.app_name,
-                pid=args.pid_file,
+    DiracDaemon(address=(args["api_host"], args["api_port"]),
+                app=args["app_name"],
+                pid=args["pid_file"],
                 logger=logger,
                 keep_fds=log_fds(),
-                foreground=args.foreground).start()
+                foreground=args["foreground"]).start()
 
 
 def _run(ctx, section, values, action, log_to_file=False):
@@ -106,14 +107,13 @@ def _run(ctx, section, values, action, log_to_file=False):
             foreground); if False, log to stderr only.
     """
     values.pop("ctx", None)
-    args, cli_values, config_instance, config_path = prepare_options(
-        ctx, section, values, APP_NAME)
-    logger = setup_logging(
-        args, cli_values, config_instance, config_path, log_to_file=log_to_file)
-    action(args, logger=logger)
+    config = ConfigSystem.setup(cli_arg_context=ctx)
+    logger = setup_logging(cli_arg_context=ctx, config=config, log_to_file=log_to_file)
+    action(args=config.get_section(config.get_section("Core")["app_name"].removesuffix("-daemon")),
+           logger=logger)
 
 
-@app.command("start")
+@app.command("start", context_settings={"auto_envvar_prefix": "PS_DIRAC"})
 def start_command(
         ctx: typer.Context,
         api_host: str = typer.Option("dirac-daemon", help="DIRAC API host."),

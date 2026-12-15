@@ -60,3 +60,47 @@ def test_nested_and_non_string_values(tmp_path):
     assert section["mapping"] == {"k": "lzprod"}
     assert section["frequency"] == 5
     assert section["verify"] is True
+
+
+def test_non_cli_environment_override_is_typed_without_config_key(monkeypatch):
+    config = ConfigSystem.get_instance()
+    monkeypatch.setenv("PS_PARAMETRICJOBS_RESCHEDULES", "0")
+    assert config.get_value("parametricjobs", "reschedules", 2) == 0
+    monkeypatch.setenv("PS_PARAMETRICJOBS_RESCHEDULES", "invalid-secret")
+    with pytest.raises(ConfigEnvironmentError, match="PS_PARAMETRICJOBS_RESCHEDULES.*int") as error:
+        config.get_value("parametricjobs", "reschedules", 2)
+    assert "invalid-secret" not in str(error.value)
+
+
+def test_environment_name_collision_is_reported(monkeypatch):
+    config = ConfigSystem.get_instance()
+    monkeypatch.setattr(config, "_environment_names", {})
+    config.get_value("foo-bar", "value", "")
+    with pytest.raises(ConfigEnvironmentError, match="PS_FOO_BAR_VALUE"):
+        config.get_value("foo_bar", "value", "")
+
+
+def test_setup_accepts_configuration_file(tmp_path, monkeypatch):
+    path = tmp_path / "options.conf"
+    path.write_text("[standalone]\ncount=3\n", encoding="utf-8")
+    monkeypatch.delattr(ConfigSystem, "__instance__")
+    config = ConfigSystem.setup(str(path))
+    assert config.get_section("standalone") == {"count": 3}
+
+
+def test_git_environment_applies_to_standalone_configuration(monkeypatch):
+    config = ConfigSystem.get_instance()
+    monkeypatch.setenv("PS_ARG_GIT_SCHEMA", "GITLAB")
+    monkeypatch.setitem(config._config, "git", {"schema": "GITHUB"})
+    monkeypatch.setattr(config, "_explicit_cli", set())
+    assert config.get_section("git")["schema"] == "GITLAB"
+
+
+def test_update_supports_mapping_and_original_forms(monkeypatch):
+    config = ConfigSystem.get_instance()
+    monkeypatch.setitem(config._config, "update_test", {})
+    config.update({"update_test": {"mapping": 1}})
+    config.update("update_test", "positional", 2)
+    config.update(section="update_test", key="keyword", value=None)
+    assert config.get_section("update_test") == {
+        "mapping": 1, "positional": 2, "keyword": None}
