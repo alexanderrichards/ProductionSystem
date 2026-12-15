@@ -61,6 +61,30 @@ def test_userdb_help_lists_options():
     assert "--trusted-cas" in result.output
 
 
+@pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_git_cli_options_are_optional_overrides(tmp_path, script, explicit):
+    module = load_script(script)
+    seen = {}
+
+    def start(args, *, logger):
+        seen.update(schema=args.git_schema, url=args.git_api_base_url, token=args.git_token)
+
+    module.start = start
+    config_path = tmp_path / "git.conf"
+    section = "webapp" if script == "webapp-daemon.py" else "monitoring"
+    config_path.write_text(f'[{section}]\ngit_schema="LOCAL"\ngit_token="old-token"\n', encoding="utf-8")
+    options = ["start", "--config", str(config_path),
+               "--foreground", "--log-dir", str(tmp_path / "log")]
+    if explicit:
+        options += ["--git-schema", "GITLAB", "--git-api-base-url", "https://git.example/api/v4",
+                    "--git-token", "test-token"]
+    result = CliRunner().invoke(module.app, options)
+    assert result.exit_code == 0, result.output
+    assert seen == ({"schema": "GITLAB", "url": "https://git.example/api/v4", "token": "test-token"}
+                    if explicit else {"schema": None, "url": None, "token": None})
+
+
 def test_config_file_values_override_command_defaults(tmp_path):
     """
     Config file values replace Typer defaults.

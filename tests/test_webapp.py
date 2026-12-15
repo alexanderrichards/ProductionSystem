@@ -11,6 +11,59 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
+@pytest.mark.parametrize("daemon", ["webapp", "monitoring"])
+@pytest.mark.parametrize("source", ["config", "environment", "argument"])
+def test_daemon_registers_resolved_git_client(monkeypatch, daemon, source):
+    from unittest.mock import MagicMock
+    from daemonize import Daemonize
+    from productionsystem.git_client import GitSchema, get_git_client
+    from productionsystem.monitoring.MonitoringDaemon import MonitoringDaemon
+    from productionsystem.webapp.WebApp import WebApp
+
+    module_name = ("productionsystem.webapp.WebApp" if daemon == "webapp"
+                   else "productionsystem.monitoring.MonitoringDaemon")
+    monkeypatch.setattr(Daemonize, "__init__", lambda *args, **kwargs: None)
+    monkeypatch.setattr(f"{module_name}.getConfig", lambda section: {
+        "schema": "GITLAB", "api_base_url": "https://config.example/api/v4", "access_token": "config-token"})
+    monkeypatch.setattr("productionsystem.git_client._client", None)
+    for variable in ("GIT_SCHEMA", "GIT_API_BASE_URL", "GIT_PA_TOKEN"):
+        monkeypatch.delenv(variable, raising=False)
+    options = {}
+    expected = (GitSchema.GITLAB, "https://config.example/api/v4", "config-token")
+    if source in ("environment", "argument"):
+        monkeypatch.setenv("GIT_SCHEMA", "GITHUB")
+        monkeypatch.setenv("GIT_API_BASE_URL", "https://env.example/repos")
+        monkeypatch.setenv("GIT_PA_TOKEN", "env-token")
+        expected = (GitSchema.GITHUB, "https://env.example/repos", "env-token")
+    if source == "argument":
+        options = {"git_schema": "gitlab", "git_api_base_url": "https://cli.example/api/v4", "git_token": ""}
+        expected = (GitSchema.GITLAB, "https://cli.example/api/v4", "")
+    if daemon == "webapp":
+        instance = WebApp(**options)
+    else:
+        monkeypatch.setattr(f"{module_name}.dirac_api_client", MagicMock())
+        instance = MonitoringDaemon("sqlite://", 1, None, **options)
+    client = get_git_client()
+    assert client is instance._git_client
+    assert (client.schema, client.api_base_url, client.token) == expected
+    from productionsystem.webapp.services import GitDirectoryListing, GitTagListing
+    assert GitDirectoryListing(client=client)._client is client
+    assert GitTagListing(client=client)._client is client
+
+
+def test_git_provider_defaults_and_invalid_local_root(monkeypatch):
+    from productionsystem.config import resolve_git_settings
+    from productionsystem.git_client import GitSchema
+
+    for variable in ("GIT_SCHEMA", "GIT_API_BASE_URL", "GIT_PA_TOKEN"):
+        monkeypatch.delenv(variable, raising=False)
+    assert resolve_git_settings({}) == ("https://api.github.com/repos", GitSchema.GITHUB, "")
+    assert resolve_git_settings({"schema": "GITLAB"}) == (
+        "https://gitlab.com/api/v4", GitSchema.GITLAB, "")
+    with pytest.raises(ValueError, match="directory"):
+        resolve_git_settings({"schema": "LOCAL"})
+
+
 @pytest.mark.parametrize(
     ("project", "encoded_project"),
     [
@@ -29,11 +82,11 @@ def test_gitlab_tag_listing_accepts_nested_projects(monkeypatch, project, encode
                             schema=GitSchema.GITLAB)
     calls = []
 
-    def call_api(url):
-        calls.append(url)
-        return [{"name": "v1"}, {"name": "v2"}]
+    def list_tags(project):
+        calls.append(project)
+        return ["v1", "v2"]
 
-    monkeypatch.setattr(listing, "_call_api", call_api)
+    monkeypatch.setattr(listing._client, "list_tags", list_tags)
     app = FastAPI()
     app.include_router(listing.router(), prefix="/gittags")
     app.dependency_overrides[get_verified_user] = lambda: None
@@ -41,7 +94,7 @@ def test_gitlab_tag_listing_accepts_nested_projects(monkeypatch, project, encode
 
     assert response.status_code == 200
     assert response.json() == ["v2", "v1"]
-    assert calls == [f"https://git.example/api/v4/projects/{encoded_project}/repository/tags"]
+    assert calls == [project]
 
 
 def test_github_tag_listing_keeps_two_segment_route(monkeypatch):
@@ -50,7 +103,7 @@ def test_github_tag_listing_keeps_two_segment_route(monkeypatch):
     from productionsystem.webapp.services import GitSchema, GitTagListing
 
     listing = GitTagListing(schema=GitSchema.GITHUB)
-    monkeypatch.setattr(listing, "_call_api", lambda url: [{"ref": "refs/tags/v1"}])
+    monkeypatch.setattr(listing._client, "list_tags", lambda project: ["v1"])
     app = FastAPI()
     app.include_router(listing.router(), prefix="/gittags")
     app.dependency_overrides[get_verified_user] = lambda: None
@@ -71,13 +124,13 @@ def test_gitlab_directory_listing_supports_nested_projects_and_legacy_paths(monk
                                   schema=GitSchema.GITLAB)
     calls = []
 
-    def call_api(url, params):
-        calls.append((url, params))
-        return [{"name": "b.mac", "type": "blob"},
-                {"name": "a.mac", "type": "blob"},
-                {"name": "subdir", "type": "tree"}]
+    def list_directory(project, path, ref):
+        calls.append((project, path, ref))
+        return [{"name": "b.mac", "type": "file"},
+                {"name": "a.mac", "type": "file"},
+                {"name": "subdir", "type": "dir"}]
 
-    monkeypatch.setattr(listing, "_call_api", call_api)
+    monkeypatch.setattr(listing._client, "list_directory", list_directory)
     app = FastAPI()
     app.include_router(listing.router(), prefix="/git")
     app.include_router(listing.project_router(), prefix="/gitlistings")
@@ -90,21 +143,17 @@ def test_gitlab_directory_listing_supports_nested_projects_and_legacy_paths(monk
                                            "type": "files", "sort": True})
     assert response.status_code == 200
     assert response.json() == ["a.mac", "b.mac"]
-    assert calls[-1] == (
-        "https://git.example/api/v4/projects/luxzeplin%2Fsim%2Fproduction%2Fmacros_fastchain/repository/tree",
-        {"ref": "v1", "path": "background"},
-    )
+    assert calls[-1] == ("luxzeplin/sim/production/macros_fastchain", "background", "v1")
 
     assert client.post(endpoint, json={}).status_code == 200
-    assert calls[-1][1] == {"ref": "master", "path": "/"}
+    assert calls[-1][1:] == ("/", "master")
     call_count = len(calls)
     assert client.post(endpoint, json={"path": None}).status_code == 400
     assert len(calls) == call_count
 
     response = client.post("/git/group/project/legacy/subdir", json={"tag": "v2"})
     assert response.status_code == 200
-    assert calls[-1] == ("https://git.example/api/v4/projects/group%2Fproject/repository/tree",
-                         {"ref": "v2", "path": "legacy/subdir"})
+    assert calls[-1] == ("group/project", "legacy/subdir", "v2")
 
 
 def test_github_project_listing_uses_body_path(monkeypatch):
@@ -115,11 +164,11 @@ def test_github_project_listing_uses_body_path(monkeypatch):
     listing = GitDirectoryListing(schema=GitSchema.GITHUB)
     calls = []
 
-    def call_api(url, params):
-        calls.append((url, params))
+    def list_directory(project, path, ref):
+        calls.append((project, path, ref))
         return [{"name": "example.mac", "type": "file"}]
 
-    monkeypatch.setattr(listing, "_call_api", call_api)
+    monkeypatch.setattr(listing._client, "list_directory", list_directory)
     app = FastAPI()
     app.include_router(listing.project_router(), prefix="/gitlistings")
     app.dependency_overrides[get_verified_user] = lambda: None
@@ -128,8 +177,7 @@ def test_github_project_listing_uses_body_path(monkeypatch):
     response = client.post("/gitlistings/owner/project", json={"path": "macros"})
     assert response.status_code == 200
     assert response.json() == ["example.mac"]
-    assert calls[0][0].replace("\\", "/").endswith("/owner/project/contents/macros")
-    assert calls[0][1] == {"ref": "master"}
+    assert calls[0] == ("owner/project", "macros", "master")
     assert client.post("/gitlistings/owner/group/project", json={}).status_code == 404
 
 
@@ -230,6 +278,48 @@ def test_requests_post_creates_request(app_and_db):
     assert response.status_code == 200
     response = client.get("/api/requests")
     assert len(response.json()) == 2
+
+
+@pytest.mark.parametrize(("error", "status"), [
+    ("unavailable", 503), ("authentication", 503), ("invalid", 400),
+])
+def test_request_job_hook_error_mapping(app_and_db, monkeypatch, error, status):
+    from productionsystem.git_client import GitAuthenticationError, GitUnavailableError
+    from productionsystem.webapp.services import RESTfulAPI
+
+    exceptions = {"unavailable": GitUnavailableError, "authentication": GitAuthenticationError,
+                  "invalid": ValueError}
+    calls = []
+
+    def create_jobs(cls, requester_id, validated_request_data):
+        calls.append((requester_id, validated_request_data))
+        raise exceptions[error]("failure")
+
+    monkeypatch.setattr(RESTfulAPI.Requests, "_create_parametric_jobs", classmethod(create_jobs))
+    app, user = app_and_db
+    response = TestClient(app).post("/api/requests", json={"request": {"description": "test"}})
+    assert response.status_code == status
+    assert response.json()["detail"] == "failure"
+    assert len(calls) == 1
+    assert calls[0][0] == user.id
+
+
+def test_local_nested_project_routes(monkeypatch, tmp_path):
+    from productionsystem.apache_utils import get_verified_user
+    from productionsystem.webapp.services import GitDirectoryListing, GitSchema, GitTagListing
+
+    tags = GitTagListing(api_base_url=str(tmp_path), schema=GitSchema.LOCAL)
+    dirs = GitDirectoryListing(api_base_url=str(tmp_path), schema=GitSchema.LOCAL)
+    monkeypatch.setattr(tags._client, "list_tags", lambda project: [project])
+    monkeypatch.setattr(dirs._client, "list_directory",
+                        lambda project, path, ref: [{"name": project, "type": "file"}])
+    app = FastAPI()
+    app.include_router(tags.router(), prefix="/gittags")
+    app.include_router(dirs.project_router(), prefix="/gitlistings")
+    app.dependency_overrides[get_verified_user] = lambda: None
+    client = TestClient(app)
+    assert client.post("/gittags/a/b/c", json={}).json() == ["a/b/c"]
+    assert client.post("/gitlistings/a/b/c", json={}).json() == ["a/b/c"]
 
 
 def test_requests_put_status_transition(app_and_db):

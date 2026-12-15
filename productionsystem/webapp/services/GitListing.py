@@ -7,39 +7,24 @@ Support GitHub, GitLab, and local checkouts with optional filtering and sorting.
 from __future__ import annotations
 
 import logging
-import os
 import re
-from enum import Enum
-from urllib.parse import quote
+from productionsystem.git_client import GitSchema
 
-import httpx
 from fastapi import APIRouter, Body, HTTPException
-from git import InvalidGitRepositoryError, NoSuchPathError, Repo
 from packaging.version import Version
 
 from productionsystem.apache_utils import VerifiedUser
+from productionsystem.git_client import GitClient, GitError, GitNotFoundError
 from ._http import http_error_handle
 
 # gitlab base url: https://lz-git.ua.edu/api/v4
-
-
-class GitSchema(Enum):
-    """
-    Git Schema Enum.
-
-    Enum for describing different cloud git hosting APIs.
-    """
-
-    GITHUB = 0
-    GITLAB = 1
-    LOCAL = 2
 
 
 SORT_TYPE_MAPPING = {None: None,
                      'versions': Version}
 
 
-class GitListingBase(object):
+class GitListingBase:
     """
     Base Git Listing Service.
 
@@ -64,39 +49,7 @@ class GitListingBase(object):
 
         """
         self._logger = logging.getLogger(__name__).getChild(self.__class__.__name__)
-        self._api_base_url = api_base_url
-        self._schema = schema
-        self._token = access_token
-
-    def _call_api(self, url, params=None):
-        """
-        Call to the Git API.
-
-        Args:
-            url: Fully-qualified git provider API URL to request.
-            params: Optional query parameters for the provider request.
-
-        Returns:
-            object: Decoded JSON response from the configured git provider.
-        """
-        headers = {}
-        if self._token and self._schema == GitSchema.GITHUB:
-            headers.update({"Authorization": "token %s" % self._token})
-        elif self._token and self._schema == GitSchema.GITLAB:
-            headers.update({"Private-Token": self._token})
-
-        self._logger.debug("Using Git API (%s): %s", self._schema.name, url)
-        self._logger.debug("->with params: %s", params)
-        # self._logger.debug("->and headers: %s", headers)  # maybe dont disclose token in log.
-        with http_error_handle(Exception, 500,
-                               "Git API (%s) call failed" % self._schema.name):
-            result = httpx.get(url, params=params, headers=headers)
-
-        status_code = result.status_code
-        if status_code != 200:
-            raise HTTPException(500, "Git API (%s) returned code: %d"
-                                % (self._schema.name, status_code))
-        return result.json()
+        self._client = GitClient(api_base_url, schema, access_token)
 
 
 class GitTagListing(GitListingBase):
@@ -146,31 +99,9 @@ class GitTagListing(GitListingBase):
 
         # Get tags.
         # ################
-        if self._schema == GitSchema.LOCAL:
-            with http_error_handle(NoSuchPathError, 404,
-                                   "No such local git repo %s/%s" % (owner, repo)),\
-                 http_error_handle(InvalidGitRepositoryError, 500,
-                                   "Invalid git repo %s/%s" % (owner, repo)):
-                tags = (tag.name for tag in
-                        Repo(os.path.join(self._api_base_url, owner, repo)).tags)
-
-        elif self._schema == GitSchema.GITHUB:
-            url = os.path.join(self._api_base_url,
-                               owner,
-                               repo,
-                               "git",
-                               "refs",
-                               "tags")
-            tags = (os.path.basename(x['ref']) for x in self._call_api(url))
-
-        elif self._schema == GitSchema.GITLAB:
-            project = quote(f"{owner}/{repo}", safe="")
-            url = f"{self._api_base_url.rstrip('/')}/projects/{project}/repository/tags"
-            tags = (x['name'] for x in self._call_api(url))
-        else:
-            msg = "Schema %r doesn't match any enum value." % self._schema
-            self._logger.error(msg)
-            raise HTTPException(500, msg)
+        with (http_error_handle(GitError, 503, "Git provider unavailable"),
+              http_error_handle(GitNotFoundError, 404, "Git repository not found")):
+            tags = self._client.list_tags(f"{owner}/{repo}")
 
         # Format output
         # #############
@@ -187,7 +118,7 @@ class GitTagListing(GitListingBase):
             APIRouter: Router exposing the git tag listing endpoint.
         """
         router = APIRouter()
-        if self._schema == GitSchema.GITLAB:
+        if self._client.schema in (GitSchema.GITLAB, GitSchema.LOCAL):
             router.add_api_route("/{owner}/{repo:path}", self.post, methods=["POST"])
         else:
             router.add_api_route("/{owner}/{repo}", self.post, methods=["POST"])
@@ -262,45 +193,12 @@ class GitDirectoryListing(GitListingBase):
 
         # List git directory
         # ##################
-        params = {"ref": tag}
-        if self._schema == GitSchema.LOCAL:
-            with http_error_handle(IndexError, 404, "No such refs/tag: %s"),\
-                 http_error_handle(KeyError, 404, "No Such path: %r" % path.lstrip('/')),\
-                 http_error_handle(NoSuchPathError, 404,
-                                   "No such local git repo %s/%s" % (owner, repo)),\
-                 http_error_handle(InvalidGitRepositoryError, 500,
-                                   "Invalid git repo %s/%s" % (owner, repo)):
-                path_tree = Repo(os.path.join(self._api_base_url, owner, repo))\
-                    .refs[tag]\
-                    .commit\
-                    .tree / path.lstrip('/')
-            if path_tree.type != 'tree':
-                raise HTTPException(400, "Path %r is not a directory. (type = %s)"
-                                    % (path.lstrip('/'), path_tree.type))
-            dirs = (item.name for item in path_tree.traverse(depth=1) if item.type == 'tree')
-            files = (item.name for item in path_tree.traverse(depth=1) if item.type == 'blob')
-
-        elif self._schema == GitSchema.GITHUB:
-            url = os.path.join(self._api_base_url,
-                               owner,
-                               repo,
-                               "contents",
-                               path.lstrip('/'))
-            listing = self._call_api(url, params)
-            dirs = (x['name'] for x in listing if x['type'] == "dir")
-            files = (x['name'] for x in listing if x['type'] == "file")
-
-        elif self._schema == GitSchema.GITLAB:
-            params.update(path=path)
-            project = quote(f"{owner}/{repo}", safe="")
-            url = f"{self._api_base_url.rstrip('/')}/projects/{project}/repository/tree"
-            listing = self._call_api(url, params)
-            dirs = (x['name'] for x in listing if x['type'] == "tree")
-            files = (x['name'] for x in listing if x['type'] == "blob")
-        else:
-            msg = "Schema %r doesn't match any enum value." % self._schema
-            self._logger.error(msg)
-            raise HTTPException(500, msg)
+        with (http_error_handle(GitError, 503, "Git provider unavailable"),
+              http_error_handle(GitNotFoundError, 404, "Git repository, reference or path not found"),
+              http_error_handle(ValueError, 400, "Git path is not a directory")):
+            listing = self._client.list_directory(f"{owner}/{repo}", path, tag)
+        dirs = (item["name"] for item in listing if item["type"] == "dir")
+        files = (item["name"] for item in listing if item["type"] == "file")
 
         # Format output
         # #############
@@ -349,7 +247,7 @@ class GitDirectoryListing(GitListingBase):
     def project_router(self) -> APIRouter:
         """Build the directory router with the path in the request body."""
         router = APIRouter()
-        if self._schema == GitSchema.GITLAB:
+        if self._client.schema in (GitSchema.GITLAB, GitSchema.LOCAL):
             router.add_api_route("/{owner}/{repo:path}", self.post_project, methods=["POST"])
         else:
             router.add_api_route("/{owner}/{repo}", self.post_project, methods=["POST"])

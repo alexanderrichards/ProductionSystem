@@ -16,6 +16,7 @@ from sqlalchemy import TEXT, TIMESTAMP, Enum, ForeignKey, Integer, event, inspec
 from sqlalchemy.exc import MultipleResultsFound, NoResultFound
 from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship
 
+from productionsystem.git_client import GitAuthenticationError, GitUnavailableError
 from productionsystem.utils import timestamp
 from ..enums import LocalStatus
 from ..registry import managed_session
@@ -248,7 +249,14 @@ class Requests(SQLTableBase):
             cls.logger.info("Request %d deleted.", request_id)
 
 
-    # TODO: make sure pydantic model validation errors propagate to client...should be done in RESTfulAPI
+    @classmethod
+    def _create_parametric_jobs(cls, requester_id: int, validated_request_data: RequestCreate) -> list[ParametricJobs]:
+        """Construct all jobs for one request; subclasses may share per-request state here."""
+        return [
+            ParametricJobs(id=job_id, requester_id=requester_id, **job_values.model_dump())
+            for job_id, job_values in enumerate(validated_request_data.parametric_jobs, start=1)
+        ]
+
     @classmethod
     def create(cls, *, requester_id: int, validated_request_data: RequestCreate) -> Requests:
         """
@@ -265,14 +273,11 @@ class Requests(SQLTableBase):
             Requests: The newly created request object.
         """
         try:
-            parametricjobs = [
-                ParametricJobs(
-                    id=job_id,
-                    requester_id=requester_id,
-                    **job_values.model_dump(),
-                )
-                for job_id, job_values in enumerate(validated_request_data.parametric_jobs, start=1)
-            ]
+            parametricjobs = cls._create_parametric_jobs(requester_id, validated_request_data)
+        except (GitUnavailableError, GitAuthenticationError):
+            raise
+        except ValueError:
+            raise
         except Exception as err:
             cls.logger.exception("Error creating parametric jobs, bad input: %s\n%s",
                                  err,
@@ -284,6 +289,8 @@ class Requests(SQLTableBase):
                 requester_id=requester_id,
                 **(validated_request_data.model_dump() | {"parametric_jobs": parametricjobs}),
             )
+        except (GitUnavailableError, GitAuthenticationError):
+            raise
         except Exception as err:
             cls.logger.exception("Error creating request, bad input: %s\n%s",
                                  err,

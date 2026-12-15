@@ -14,8 +14,9 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from productionsystem.apache_utils import get_dummy_user, get_verified_user
+from productionsystem.git_client import GitSchema
 from productionsystem.sql.registry import SessionRegistry
-from .services import CVMFSDirectoryListing, GitDirectoryListing, GitSchema, GitTagListing, HTMLPageServer, RESTfulAPI
+from .services import CVMFSDirectoryListing, GitDirectoryListing, GitTagListing, HTMLPageServer, RESTfulAPI
 
 
 class WebApp(Daemonize):

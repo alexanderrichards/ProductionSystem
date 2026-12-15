@@ -219,6 +219,28 @@ class ConfigSystem(object):
         """
         return deepcopy(self._config[section])
 
+    def update_section(self, section, updates):
+        """
+        Update a given section with new values.
+
+        Args:
+            section (str): Configuration section name to update.
+            updates (dict): Key-value pairs to update in the section.
+        """
+        # As self._config is a defaultdict(dict), no need to check for section existence as referrencing it will automatically create the section if it doesn't exist.
+        self._config[section].update(updates)
+
+    def update(self, section, key, value):
+        """
+        Update a specific key in a given section.
+
+        Args:
+            section (str): Configuration section name to update.
+            key (str): Key within the section to update.
+            value: Value to set for the specified key.
+        """
+        self._config[section][key] = value
+
     def read(self, filenames, ignore_errors=False):
         """
         Initialise the configuration system.
@@ -276,3 +298,23 @@ def getConfig(section):  # pylint: disable=invalid-name
         dict: A copy of the section configuration.
     """
     return ConfigSystem.get_instance().get_section(section)  # pylint: disable=no-member
+
+
+def resolve_git_settings(config, *, schema=None, api_base_url=None, token=None):
+    """Resolve explicit overrides, environment, section values, then defaults."""
+    from .git_client import DEFAULT_GITHUB_API_BASE_URL, DEFAULT_GITLAB_API_BASE_URL, GitSchema
+
+    schema = schema if schema is not None else os.environ.get("GIT_SCHEMA", config.get("schema", "GITHUB"))
+    try:
+        schema = schema if isinstance(schema, GitSchema) else GitSchema[schema.upper()]
+    except (KeyError, AttributeError):
+        raise ValueError("Unsupported Git schema") from None
+    default_url = DEFAULT_GITLAB_API_BASE_URL if schema is GitSchema.GITLAB else DEFAULT_GITHUB_API_BASE_URL
+    if schema is GitSchema.LOCAL:
+        default_url = None
+    api_base_url = api_base_url if api_base_url is not None else os.environ.get(
+        "GIT_API_BASE_URL", config.get("api_base_url", default_url))
+    if api_base_url is None:
+        raise ValueError("LOCAL Git provider requires an API base directory")
+    token = token if token is not None else os.environ.get("GIT_PA_TOKEN", config.get("access_token", ""))
+    return api_base_url, schema, token

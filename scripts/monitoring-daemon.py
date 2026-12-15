@@ -100,6 +100,9 @@ def start_command(
             "sqlite:///" + os.path.join(os.getcwd(), "requests.db"), "-d", "--dburl"),
         verify: bool = typer.Option(False, help="Verify the DIRAC server."),
         trusted_cas: str = typer.Option("", help="Trusted CA bundle or directory."),
+        git_schema: str | None = typer.Option(None, help="Override the configured Git provider."),
+        git_api_base_url: str | None = typer.Option(None, help="Override the configured Git API URL or local root."),
+        git_token: str | None = typer.Option(None, help="Override the configured Git access token."),
         foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
         extension: str | None = typer.Option(None, help="Activate an installed extension."),
 ):
@@ -118,6 +121,9 @@ def start_command(
         dburl: SQLAlchemy database URL monitored by the daemon.
         verify: Whether to verify remote TLS certificates.
         trusted_cas: CA bundle or directory overriding ``verify`` when provided.
+        git_schema: Optional Git provider override.
+        git_api_base_url: Optional Git API URL or local directory override.
+        git_token: Optional Git access token override.
         foreground: If True, do not fork, and log to stderr as well as the log file.
         extension: Optional installed extension name to activate.
     """

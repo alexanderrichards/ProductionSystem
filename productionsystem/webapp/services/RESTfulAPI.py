@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import MultipleResultsFound, NoResultFound, SQLAlchemyError
 
 from productionsystem.apache_utils import AdminUser, RequestedStatus, VerifiedUser
+from productionsystem.git_client import GitAuthenticationError, GitUnavailableError
 from productionsystem.sql.enums import LocalStatus
 from productionsystem.sql.models import ParametricJob, ParametricJobs, Request, RequestCreate, Requests
 from productionsystem.sql.models.DiracJobs import DiracJob, DiracJobs
@@ -419,9 +420,15 @@ class RequestsAPI:
         with http_error_handle(ValidationError, 400, "Error validating request data.", logger=self.logger):
             validated_request_data = RequestCreate.model_validate(request_data)
 
-        with (http_error_handle(ValueError, 400, "Error creating request, bad input.", logger=self.logger),
-              http_error_handle(SQLAlchemyError, 500, "Error adding request to DB.", logger=self.logger)):
-            request = Requests.create(requester_id=user.id, validated_request_data=validated_request_data)
+        try:
+            with http_error_handle(SQLAlchemyError, 500, "Error adding request to DB.", logger=self.logger):
+                request = Requests.create(requester_id=user.id, validated_request_data=validated_request_data)
+        except (GitAuthenticationError, GitUnavailableError) as err:
+            self.logger.warning("Git provider error while creating request: %s", err)
+            raise HTTPException(status_code=503, detail=str(err)) from err
+        except ValueError as err:
+            self.logger.warning("Invalid request: %s", err)
+            raise HTTPException(status_code=400, detail=str(err)) from err
 
         self.logger.info("New request %d created", request.id)
 

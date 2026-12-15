@@ -117,8 +117,7 @@ def start_command(
         socket_port: int = typer.Option(8080, help="Port to listen on."),
         thread_pool: int = typer.Option(8, help="Number of server threads."),
         git_schema: str = typer.Option("GITHUB", help="Git service schema."),
-        git_api_base_url: str = typer.Option(
-            "https://api.github.com/repos", help="Git API base URL."),
+        git_api_base_url: str = typer.Option("https://api.github.com/repos", help="Git API base URL."),
         git_token: str = typer.Option("", help="Git API access token."),
         pid_file: str = typer.Option(DEFAULT_PID_FILE, "-p", "--pid-file"),
         config: str = typer.Option(DEFAULT_CONFIG, "-c", "--config"),

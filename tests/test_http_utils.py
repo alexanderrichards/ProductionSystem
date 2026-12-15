@@ -236,10 +236,10 @@ def test_git_listing_uses_valid_httpx_arguments(http_transport):
     Args:
         http_transport (list[httpx.Request]): Fixture collecting outgoing requests.
     """
-    from productionsystem.webapp.services.GitListing import GitListingBase
+    from productionsystem.git_client import GitClient
 
-    listing = GitListingBase(access_token="test-token")
-    assert listing._call_api("https://example.test/tags", params={"page": 2}) == []
+    listing = GitClient("https://example.test", "GITHUB", access_token="test-token")
+    assert listing._json(listing._request("https://example.test/tags", params={"page": 2})) == []
     request, = http_transport
     assert request.url.params["page"] == "2"
     assert request.headers["authorization"] == "token test-token"
