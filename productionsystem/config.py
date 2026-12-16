@@ -204,27 +204,26 @@ class ConfigSystem(object):
                     self._config[section][subkey] = value
                 else:
                     self._config[app_config_section][key] = value
-            # self.update_section(app_config_section, params_only)
-
-            # set up the entry points and validate the extension
-            entry_point_map, projects = self._load_entry_points()
             extension = self._config[app_config_section].get("extension")
-            if extension is not None and extension not in projects:
-                choices = ", ".join(sorted(projects)) or "none installed"
-                raise typer.BadParameter("Unknown extension %r; available extensions: %s" % (extension, choices),
-                                         param_hint="--extension")
+            entry_point_map, _ = self._load_entry_points(extension)
             self.entry_point_map = entry_point_map
 
             # Add app name to core but daemonize apps require app_name in their section
             self.update_option(app_config_section, "app_name", app_name)
             self.update_option("Core", "app_name", app_name)
 
-    def _load_entry_points(self):
+    def _load_entry_points(self, extension=None):
         """
-        Load ProductionSystem and extension entry points.
+        Discover base entry points and optionally overlay one selected extension.
+
+        Args:
+            extension: Top-level module name of the selected extension, or None.
 
         Returns:
             tuple[dict, set[str]]: Entry-point mapping and names of installed extension projects.
+
+        Raises:
+            typer.BadParameter: If the requested extension was not discovered.
         """
         discovered = {}
         entry_points = importmeta.entry_points()
@@ -240,10 +239,18 @@ class ConfigSystem(object):
                 discovered.setdefault(project, {}).setdefault(
                     entry_point.group, {})[entry_point.name] = entry_point
 
-        entry_point_map = discovered.get('productionsystem', {})
+        entry_point_map = {group: entries.copy()
+                           for group, entries in discovered.get('productionsystem', {}).items()}
         projects = set(discovered).difference(('productionsystem',))
-        for project in projects:
-            entry_point_map.update(discovered[project])
+        if extension is not None:
+            if extension not in projects:
+                choices = ", ".join(sorted(projects)) or "none installed"
+                raise typer.BadParameter("Unknown extension %r; available extensions: %s" % (extension, choices),
+                                         param_hint="--extension")
+            # Override individual entry points, not whole groups: an extension
+            # that supplies only a template loader must retain the base daemon.
+            for group, entries in discovered[extension].items():
+                entry_point_map.setdefault(group, {}).update(entries)
         return entry_point_map, projects
 
     @property
