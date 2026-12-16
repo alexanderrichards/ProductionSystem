@@ -10,14 +10,14 @@ All four command-line applications default to
 their defaults, which can accidentally point different processes at different
 SQLite databases. Use explicit absolute paths in managed services.
 
-The intended precedence for options present on the selected command is:
+The precedence for options present on the selected command is:
 
 #. An explicitly supplied CLI value wins.
 #. Otherwise, a matching environment variable overrides the INI value.
 #. Otherwise, a matching key in the INI section overrides the command default.
 #. Otherwise, the built-in default is used.
 
-For settings without a CLI option, the intended order is environment variable,
+For settings without a CLI option, the order is environment variable,
 INI value, then default. Both kinds of setting use ``PS_<SECTION>_<KEY>``.
 Uppercase the section and key, replacing hyphens with underscores. For example:
 
@@ -37,19 +37,17 @@ The old ``GIT_SCHEMA``, ``GIT_API_BASE_URL``, ``GIT_PA_TOKEN`` and
 ``access_token``. Replace the former ``--git-token`` option with
 ``--git-access-token``.
 
-.. warning::
+Typer converts environment values for CLI options. For other settings, integer
+strings are converted to integers during initialization; other values remain
+strings. Boolean settings already present in the configuration are converted
+as booleans, and invalid boolean values are rejected. If two known section/key
+pairs map to the same environment name, that override is rejected as ambiguous.
+Section names containing underscores are matched when the section and key
+already appear in the configuration; otherwise the first underscore
+separates the section from the key.
 
-   The precedence above is not yet reliable. Explicit CLI values equal to
-   their defaults can lose precedence, and values read directly from the
-   environment remain strings. Environment overrides are loaded during CLI
-   initialization, not by a standalone ``ConfigSystem``.
-   In particular, ``PS_DIRAC_CONFIG`` does not select the file for the DIRAC
-   stop command. The current environment parser also cannot distinguish
-   underscores in section names from the section/key separator.
-
-Typer converts environment values for CLI options when it parses them, but the
-configuration merge can subsequently replace them with raw strings. Other
-environment values are stored as strings without type conversion.
+Environment overrides are loaded during CLI initialization, not by a
+standalone ``ConfigSystem.setup()`` or a later ``read()``.
 Extensions can retrieve sections with ``ConfigSystem.get_instance().get_section``
 or ``getConfig``; both return dictionaries.
 
@@ -125,7 +123,6 @@ Replace the VOMS URL and trust paths as needed:
    trusted_cas = "/etc/grid-security/certificates"
    verify = True
    verbose = 1
-
    [parametricjobs]
    reschedules = 2
 
@@ -160,8 +157,8 @@ Common command options
        the log file. Required under a process supervisor such as Docker or
        systemd. It does not itself increase log verbosity.
    * - ``--extension`` / ``extension``
-     - Validate a discovered extension project name. See
-       :doc:`../developer/extensions` for the current discovery semantics.
+     - Select a discovered extension project. Its individual entry points
+       override the matching base entries. See :doc:`../developer/extensions`.
    * - ``--dburl`` / ``dburl``
      - SQLAlchemy URL for web, monitoring, and user synchronization. Not a
        DIRAC daemon option.
@@ -186,9 +183,10 @@ Web application settings
    Enum name: ``GITHUB`` (default), ``GITLAB``, or ``LOCAL``.
 
 ``api_base_url`` in ``[git]`` / ``--git-api-base-url``
-   Provider API base. The defaults are ``https://api.github.com/repos`` for
-   GitHub and ``https://gitlab.com/api/v4`` for GitLab. For ``LOCAL``, supply
-   the directory holding ``owner/repository`` checkouts.
+   Provider API base. The CLI default is ``https://api.github.com/repos`` even
+   when another schema is selected. For GitLab, explicitly set the appropriate
+   URL (for example ``https://gitlab.com/api/v4``); for ``LOCAL``, explicitly
+   set the directory holding ``owner/repository`` checkouts.
 
 ``access_token`` in ``[git]`` / ``--git-access-token``
    Optional provider token. GitHub uses an Authorization token header; GitLab
@@ -206,7 +204,7 @@ Monitoring and DIRAC settings
    Work performed during a pass adds to the total time between passes.
 
 ``dirac_api_url``
-   Private DIRAC HTTP origin, default ``http://dirac-daemon:18861`` when no
+   Private DIRAC HTTP origin, default ``http://localhost:18861`` when no
    monitoring configuration supplies one. It must resolve from the monitoring
    process, not just from your browser.
 

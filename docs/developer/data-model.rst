@@ -40,11 +40,10 @@ Custom scripts must initialize that map before importing models from
 
 .. code-block:: python
 
-   from productionsystem.cli import load_entry_points
    from productionsystem.config import ConfigSystem
 
-   config = ConfigSystem.setup(None)
-   config.entry_point_map = load_entry_points()[0]
+   config = ConfigSystem.setup()
+   config.entry_point_map = config.load_entry_points()[0]
 
    from productionsystem.sql.models import Users
    from productionsystem.sql.registry import SessionRegistry, managed_session

@@ -4,8 +4,13 @@ Tests for the DIRAC REST transport.
 Use fake job, API, and catalogue implementations to check endpoint forwarding,
 job recording, JSON conversion, and restoration of integer status keys.
 """
-from unittest.mock import Mock
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,7 +18,6 @@ from productionsystem.monitoring.diracrest.DiracRESTClient import (
     DiracAPIClient,
     DiracAPIJob,
 )
-from productionsystem.monitoring.diracrest.DiracRESTServer import create_app
 
 
 class FakeJob:
@@ -166,14 +170,35 @@ class FakeRPCClient:
         }}
 
 
-def test_server_exposes_job_and_catalogue_resources():
+@pytest.fixture
+def dirac_app(monkeypatch):
+    # Production imports DIRAC at module load, but these tests use fake APIs
+    # and should not require a separate DIRAC installation merely to collect.
+    for name in ("DIRAC", "DIRAC.Core", "DIRAC.Core.DISET", "DIRAC.Interfaces",
+                 "DIRAC.Interfaces.API", "DIRAC.Core.DISET.RPCClient",
+                 "DIRAC.Interfaces.API.Dirac", "DIRAC.Interfaces.API.Job"):
+        module = ModuleType(name)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    sys.modules["DIRAC.Core.DISET.RPCClient"].RPCClient = FakeRPCClient
+    sys.modules["DIRAC.Interfaces.API.Dirac"].Dirac = FakeDirac
+    sys.modules["DIRAC.Interfaces.API.Job"].Job = FakeJob
+    path = Path(__file__).parents[1] / "productionsystem" / "monitoring" / "diracrest" / "DiracRESTServer.py"
+    spec = importlib.util.spec_from_file_location("test_fake_dirac_server", path)
+    server = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, server)
+    spec.loader.exec_module(server)
+    return server.create_app()
+
+
+def test_server_exposes_job_and_catalogue_resources(dirac_app):
     """
     The FastAPI resources execute the corresponding DIRAC operations.
 
     Check job configuration replay, status response encoding, and catalogue
     argument forwarding through an in-process HTTP test client.
     """
-    client = TestClient(create_app(FakeJob, FakeDirac, FakeRPCClient))
+    client = TestClient(dirac_app)
 
     response = client.post("/jobs", json={"calls": [
         {"method": "setName", "args": ["job-name"]},
@@ -198,14 +223,14 @@ def test_server_exposes_job_and_catalogue_resources():
     }
 
 
-def test_server_rejects_unknown_job_methods():
+def test_server_rejects_unknown_job_methods(dirac_app):
     """
     Job definitions cannot invoke methods outside the Job API.
 
     Submit a private method name and check that the server rejects the
     definition with HTTP 400 rather than executing it.
     """
-    client = TestClient(create_app(FakeJob, FakeDirac, FakeRPCClient))
+    client = TestClient(dirac_app)
     response = client.post("/jobs", json={"calls": [{"method": "_private"}]})
     assert response.status_code == 400
 
@@ -218,7 +243,7 @@ def test_server_rejects_unknown_job_methods():
         ("delete", "/jobs"),
     ),
 )
-def test_server_exposes_job_lifecycle_resources(method, path):
+def test_server_exposes_job_lifecycle_resources(method, path, dirac_app):
     """
     Lifecycle resources pass integer job IDs to DIRAC.
 
@@ -226,38 +251,38 @@ def test_server_exposes_job_lifecycle_resources(method, path):
         method (str): Parametrized HTTP method for the lifecycle operation.
         path (str): Corresponding rescheduling, kill, or deletion endpoint.
     """
-    client = TestClient(create_app(FakeJob, FakeDirac, FakeRPCClient))
+    client = TestClient(dirac_app)
     response = client.request(method.upper(), path, json={"job_ids": [41, 42]})
     assert response.status_code == 200
     assert response.json() == {"OK": True, "Value": [41, 42]}
 
 
-def test_client_serializes_jobs_and_restores_integer_status_keys():
+def test_client_serializes_jobs_and_restores_integer_status_keys(monkeypatch):
     """
     The HTTP client preserves the data shapes expected by monitoring.
 
     Inspect mocked outgoing JSON for recorded job calls, then check that
     successful status responses restore integer job identifiers.
     """
-    client = DiracAPIClient("http://dirac-api")
-    response = Mock()
-    response.raise_for_status.return_value = None
-    response.json.return_value = {
-        "OK": True,
-        "Value": {"42": {"Status": "Done"}},
-    }
-    client.session.request = Mock(return_value=response)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"OK": True, "Value": {"42": {"Status": "Done"}}})
+
+    monkeypatch.setattr("httpx._client.HTTPTransport", lambda **kwargs: httpx.MockTransport(respond))
+    client = DiracAPIClient()
 
     job = DiracAPIJob()
     job.setName("job-name")
     job.setInputSandbox(("first", "second"))
     client.submitJob(job)
 
-    _, url = client.session.request.call_args.args
-    assert url == "http://dirac-api/jobs"
-    assert client.session.request.call_args.kwargs["json"] == {"calls": [
+    assert requests[0].url.path == "/jobs"
+    assert json.loads(requests[0].content) == {"calls": [
         {"method": "setName", "args": ["job-name"], "kwargs": {}},
         {"method": "setInputSandbox", "args": [["first", "second"]], "kwargs": {}},
     ]}
 
     assert client.getJobStatus({42})["Value"] == {42: {"Status": "Done"}}
+    client.close()

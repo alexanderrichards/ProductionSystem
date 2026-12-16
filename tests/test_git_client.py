@@ -5,7 +5,6 @@ from git import Repo
 
 from productionsystem.git_client import (
     GitAuthenticationError, GitClient, GitNotFoundError, GitSchema, GitUnavailableError,
-    get_git_client, set_git_client,
 )
 
 
@@ -143,15 +142,3 @@ def test_client_uses_only_explicit_settings(monkeypatch):
         GitSchema.GITHUB, "https://api.example/repos", "")
     with pytest.raises(AttributeError):
         client.schema = "LOCAL"
-
-
-def test_registry_requires_initialisation_and_is_shared_with_workers(monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    monkeypatch.setattr("productionsystem.git_client._client", None)
-    with pytest.raises(GitUnavailableError, match="initialised"):
-        get_git_client()
-    client = GitClient()
-    set_git_client(client)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        assert executor.submit(get_git_client).result() is client

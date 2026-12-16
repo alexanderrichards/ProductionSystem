@@ -225,3 +225,58 @@ def test_main_drains_worker_on_shutdown(daemon, monkeypatch, monitoring, caplog)
     assert not daemon._request_operations
     with pytest.raises(RuntimeError, match="shutdown"):
         daemon._request_executor.submit(lambda: None)
+
+
+@pytest.mark.parametrize("cleanup_succeeds", [True, False])
+@pytest.mark.parametrize("submission_raises", [True, False])
+def test_partial_submission_cleans_up_or_retains_job_ids(monkeypatch, cleanup_succeeds, submission_raises):
+    """A later submission failure must not lose IDs already returned by DIRAC."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from productionsystem.sql.models import ParametricJobs, Requests
+
+    module = importlib.import_module("productionsystem.sql.models.ParametricJobs")
+    client = Mock()
+    failure = RuntimeError("submit failed") if submission_raises else {"OK": False, "Message": "submit failed"}
+    client.submitJob.side_effect = [{"OK": True, "Value": [101, 102]}, failure]
+    client.killJob.return_value = {"OK": cleanup_succeeds, "Message": "cleanup failed"}
+    client.deleteJob.return_value = {"OK": cleanup_succeeds, "Message": "cleanup failed"}
+    monkeypatch.setattr(module, "dirac_api_job_client", lambda: nullcontext((client, object)))
+    monkeypatch.setattr(module, "dirac_api_client", lambda: nullcontext(client))
+
+    class FakeManager:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def new_dir(self):
+            return SimpleNamespace(new_file=lambda *args, **kwargs: SimpleNamespace(name="runscript.sh"))
+
+    monkeypatch.setattr(module, "TemporaryManagerContext", FakeManager)
+    job = ParametricJobs(request_id=1, id=1, requester_id=1, status=LocalStatus.APPROVED)
+    monkeypatch.setattr(job, "_setup_dirac_job", lambda *args: [object(), object()])
+    job.submit()
+    assert job.status is LocalStatus.FAILED
+    assert set(client.killJob.call_args.args[0]) == {101, 102}
+    assert set(client.deleteJob.call_args.args[0]) == {101, 102}
+    assert {record.id for record in job.dirac_jobs} == (set() if cleanup_succeeds else {101, 102})
+    assert job.num_jobs == (0 if cleanup_succeeds else 2)
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_dirac_cleanup_continues_after_interrupt(monkeypatch, interrupt):
+    from contextlib import nullcontext
+    from productionsystem.sql.models import ParametricJobs
+
+    module = importlib.import_module("productionsystem.sql.models.ParametricJobs")
+    client = Mock()
+    client.killJob.side_effect = [interrupt(), {"OK": True}]
+    client.deleteJob.return_value = {"OK": True}
+    monkeypatch.setattr(module, "dirac_api_client", lambda: nullcontext(client))
+
+    job = ParametricJobs(request_id=1, id=1, requester_id=1, status=LocalStatus.APPROVED)
+    assert job._remove_dirac_jobs(range(1001)) is False
+    assert client.killJob.call_count == 2
+    client.deleteJob.assert_called_once_with([1000])

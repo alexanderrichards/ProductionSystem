@@ -65,11 +65,12 @@ environment, configuration, and installed model extensions as the web service:
 
    from sqlalchemy import select
 
-   from productionsystem.cli import load_entry_points
    from productionsystem.config import ConfigSystem
 
-   config = ConfigSystem.setup("/srv/productionsystem/productionsystem.conf")
-   config.entry_point_map = load_entry_points()[0]
+   config = ConfigSystem.setup()
+   config.read("/srv/productionsystem/productionsystem.conf")
+   extension = config.get_section("webapp").get("extension")
+   config.entry_point_map = config.load_entry_points(extension)[0]
 
    from productionsystem.sql.models import Users
    from productionsystem.sql.registry import SessionRegistry, managed_session

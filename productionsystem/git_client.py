@@ -253,19 +253,3 @@ class GitClient:
         else:
             url = base + "/repository/files/" + quote(path.strip("/"), safe="") + "/raw"
         return self._request(url, {"ref": ref}, raw=True).content
-
-
-_client: GitClient | None = None
-
-
-def set_git_client(client: GitClient) -> None:
-    """Register the owning daemon's client before starting request workers."""
-    global _client
-    _client = client
-
-
-def get_git_client() -> GitClient:
-    """Return this process's configured client, also shared by worker threads."""
-    if _client is None:
-        raise GitUnavailableError("Git client has not been initialised by the daemon")
-    return _client

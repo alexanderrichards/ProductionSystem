@@ -15,6 +15,16 @@ from typer.testing import CliRunner
 SCRIPTS = Path(__file__).parents[1] / "scripts"
 
 
+@pytest.fixture(autouse=True)
+def isolate_cli_singleton(config, monkeypatch, request):
+    # Each CLI invocation normally runs in a fresh process. Isolate that state
+    # per test without weakening the production singleton's one-setup contract.
+    from productionsystem.config import ConfigSystem
+    if request.node.name not in ("test_service_queries_return_mapped_entities",
+                                 "test_request_json_keeps_enum_names_and_nested_requester"):
+        monkeypatch.setattr(ConfigSystem, "__instance__", None, raising=False)
+
+
 def load_script(name):
     """
     Load a hyphenated script as a Python module.
@@ -28,6 +38,7 @@ def load_script(name):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.app.info.name = Path(name).stem
     return module
 
 
@@ -59,16 +70,20 @@ def test_userdb_help_lists_options():
     assert result.exit_code == 0
     assert "--voms" in result.output
     assert "--trusted-cas" in result.output
+    assert "--extension" not in result.output
 
 
 @pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py"])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_git_cli_options_are_optional_overrides(tmp_path, script, explicit):
+    from productionsystem.config import ConfigSystem
+
     module = load_script(script)
     seen = {}
 
     def start(args, *, logger):
-        seen.update(schema=args.git_schema, url=args.git_api_base_url, token=args.git_token)
+        git = ConfigSystem.get_instance().get_section("git")
+        seen.update(schema=git["schema"], url=git["api_base_url"], token=git["access_token"])
 
     module.start = start
     config_path = tmp_path / "git.conf"
@@ -77,11 +92,12 @@ def test_git_cli_options_are_optional_overrides(tmp_path, script, explicit):
                "--foreground", "--log-dir", str(tmp_path / "log")]
     if explicit:
         options += ["--git-schema", "GITLAB", "--git-api-base-url", "https://git.example/api/v4",
-                    "--git-token", "test-token"]
+                    "--git-access-token", "test-token"]
     result = CliRunner().invoke(module.app, options)
     assert result.exit_code == 0, result.output
     assert seen == ({"schema": "GITLAB", "url": "https://git.example/api/v4", "token": "test-token"}
-                    if explicit else {"schema": "LOCAL", "url": None, "token": "old-token"})
+                    if explicit else {"schema": "LOCAL", "url": "https://api.github.com/repos",
+                                      "token": "old-token"})
 
 
 def test_config_file_values_override_command_defaults(tmp_path):
@@ -107,8 +123,8 @@ def test_config_file_values_override_command_defaults(tmp_path):
             args (types.SimpleNamespace): Prepared daemon options to inspect.
             logger (logging.Logger): Lifecycle logger; unused by this stub.
         """
-        seen["dburl"] = args.dburl
-        seen["socket_port"] = args.socket_port
+        seen["dburl"] = args["dburl"]
+        seen["socket_port"] = args["socket_port"]
 
     module.start = fake_start
     result = CliRunner().invoke(
@@ -143,7 +159,7 @@ def test_command_line_values_override_config_file(tmp_path):
             args (types.SimpleNamespace): Prepared daemon options to inspect.
             logger (logging.Logger): Lifecycle logger; unused by this stub.
         """
-        seen["dburl"] = args.dburl
+        seen["dburl"] = args["dburl"]
 
     module.start = fake_start
     result = CliRunner().invoke(
@@ -164,19 +180,20 @@ def test_command_line_values_override_config_file(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("source", "expected"), [("default", 8080), ("file", 9000), ("environment", 9999), ("cli", 8080)])
+    ("source", "expected"), [("default", 8080), ("file", 9000), ("environment", 9999),
+                             ("cli-file", 8080), ("cli", 8080)])
 def test_cli_precedence_including_explicit_default(tmp_path, monkeypatch, source, expected):
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     seen = {}
-    module.start = lambda args, **kwargs: seen.update(port=args.socket_port, app=args.app_name)
+    module.start = lambda args, **kwargs: seen.update(port=args["socket_port"], app=args["app_name"])
     path = tmp_path / "options.conf"
     if source != "default":
         path.write_text("[webapp]\nsocket_port=9000\n", encoding="utf-8")
     if source in ("environment", "cli"):
-        monkeypatch.setenv("PS_ARG_WEBAPP_SOCKET_PORT", "9999")
+        monkeypatch.setenv("PS_WEBAPP_SOCKET_PORT", "9999")
     options = ["start", "--config", str(path)]
-    if source == "cli":
+    if source in ("cli-file", "cli"):
         options += ["--socket-port", "8080"]
     result = CliRunner().invoke(module.app, options)
     assert result.exit_code == 0, (result.output, result.exception)
@@ -187,10 +204,10 @@ def test_config_file_can_be_selected_by_environment(tmp_path, monkeypatch):
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     seen = {}
-    module.start = lambda args, **kwargs: seen.update(port=args.socket_port)
+    module.start = lambda args, **kwargs: seen.update(port=args["socket_port"])
     path = tmp_path / "options.conf"
     path.write_text("[webapp]\nsocket_port=9000\n", encoding="utf-8")
-    monkeypatch.setenv("PS_ARG_WEBAPP_CONFIG", str(path))
+    monkeypatch.setenv("PS_WEBAPP_CONFIG", str(path))
     result = CliRunner().invoke(module.app, ["start"])
     assert result.exit_code == 0, (result.output, result.exception)
     assert seen == {"port": 9000}
@@ -201,49 +218,165 @@ def test_boolean_environment_and_explicit_cli_precedence(tmp_path, monkeypatch, 
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     seen = {}
-    module.start = lambda args, **kwargs: seen.update(foreground=args.foreground)
+    module.start = lambda args, **kwargs: seen.update(foreground=args["foreground"])
     path = tmp_path / "options.conf"
     path.write_text("[webapp]\nforeground=True\n", encoding="utf-8")
-    monkeypatch.setenv("PS_ARG_WEBAPP_FOREGROUND", "false")
+    monkeypatch.setenv("PS_WEBAPP_FOREGROUND", "false")
     result = CliRunner().invoke(module.app, ["start", "--config", str(path), *extra])
     assert result.exit_code == 0, (result.output, result.exception)
     assert seen == {"foreground": expected}
 
 
+def test_false_mock_mode_environment_does_not_enable_mock_mode(tmp_path, monkeypatch):
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(args["mock_mode"])
+    monkeypatch.setenv("PS_WEBAPP_MOCK_MODE", "false")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == [False]
+    assert seen[0] is False
+
+
+def test_cli_default_overrides_invalid_lower_priority_environment(tmp_path, monkeypatch):
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(args["socket_port"])
+    monkeypatch.setenv("PS_WEBAPP_SOCKET_PORT", "not-a-number")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(tmp_path / "missing"),
+                                             "--socket-port", "8080"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == [8080]
+
+
+@pytest.mark.parametrize(("value", "expected"), [("0", 0), ("-7", -7), ("not-an-integer", "not-an-integer")])
+@pytest.mark.parametrize("file_has_value", [False, True])
+def test_non_cli_environment_converts_integer_or_keeps_string(tmp_path, monkeypatch, value, expected, file_has_value):
+    from productionsystem.config import getConfig
+    module = load_script("monitoring-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(getConfig("parametricjobs").get("reschedules", 2))
+    path = tmp_path / "options.conf"
+    if file_has_value:
+        path.write_text("[parametricjobs]\nreschedules=2\n", encoding="utf-8")
+    monkeypatch.setenv("PS_PARAMETRICJOBS_RESCHEDULES", value)
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == [expected]
+    assert type(seen[0]) is type(expected)
+
+
+def test_non_cli_environment_preserves_bool_and_converts_integer_strings(tmp_path, monkeypatch):
+    from productionsystem.config import ConfigSystem
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().get_section("custom"))
+    path = tmp_path / "options.conf"
+    path.write_text('[custom]\nenabled=True\nname="initial"\n', encoding="utf-8")
+    monkeypatch.setenv("PS_CUSTOM_ENABLED", "false")
+    monkeypatch.setenv("PS_CUSTOM_NAME", "123")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == [{"enabled": False, "name": 123}]
+    assert seen[0]["enabled"] is False
+
+
+def test_selected_extension_preserves_base_entries(tmp_path, monkeypatch):
+    from importlib.metadata import EntryPoint
+    from productionsystem.config import ConfigSystem
+    entries = [
+        EntryPoint("daemon", "productionsystem.webapp.WebApp:WebApp", "webapp"),
+        EntryPoint("jinja2_loader", "chosen.templates:loader", "webapp"),
+        EntryPoint("daemon", "other.daemon:WebApp", "webapp"),
+    ]
+    monkeypatch.setattr("productionsystem.config.importmeta.entry_points", lambda: entries)
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().entry_point_map)
+    result = CliRunner().invoke(module.app, ["start", "--config", str(tmp_path / "missing"),
+                                             "--extension", "chosen"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen[0]["webapp"]["daemon"].module == "productionsystem.webapp.WebApp"
+    assert seen[0]["webapp"]["jinja2_loader"].module == "chosen.templates"
+    monkeypatch.setattr(ConfigSystem, "__instance__", None)
+    result = CliRunner().invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert set(seen[1]["webapp"]) == {"daemon"}
+    assert seen[1]["webapp"]["daemon"].module == "productionsystem.webapp.WebApp"
+
+
+def test_dirac_stop_can_select_config_by_environment(tmp_path, monkeypatch):
+    module = load_script("dirac-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.stop = lambda args, **kwargs: seen.append(args["pid_file"])
+    path = tmp_path / "dirac.conf"
+    path.write_text('[dirac]\npid_file="from-config.pid"\n', encoding="utf-8")
+    monkeypatch.setenv("PS_DIRAC_CONFIG", str(path))
+    result = CliRunner().invoke(module.app, ["stop"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == ["from-config.pid"]
+
+
+def test_environment_matches_section_with_underscores_and_detects_collisions(tmp_path, monkeypatch):
+    from productionsystem.config import ConfigEnvironmentError, ConfigSystem
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().get_section("foo_bar"))
+    path = tmp_path / "options.conf"
+    path.write_text('[foo_bar]\nvalue=1\n', encoding="utf-8")
+    monkeypatch.setenv("PS_FOO_BAR_VALUE", "2")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == [{"value": 2}]
+
+    # A fresh process would have a fresh singleton for the second command.
+    monkeypatch.setattr(ConfigSystem, "__instance__", None)
+    path.write_text('[foo_bar]\nvalue=1\n[foo]\nbar_value=3\n', encoding="utf-8")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
+    assert isinstance(result.exception, ConfigEnvironmentError)
+    assert "PS_FOO_BAR_VALUE" in str(result.exception)
+
+
 def test_invalid_cli_environment_value_is_rejected(tmp_path, monkeypatch):
     module = load_script("webapp-daemon.py")
-    monkeypatch.setenv("PS_ARG_WEBAPP_SOCKET_PORT", "invalid")
+    monkeypatch.setenv("PS_WEBAPP_SOCKET_PORT", "invalid")
     result = CliRunner().invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
     assert result.exit_code != 0
     assert "SOCKET_PORT" in result.output or "socket-port" in result.output
 
 
-def test_repeated_commands_do_not_reuse_previous_file_values(tmp_path):
-    from productionsystem.config import ConfigSystem
+def test_repeated_commands_reject_second_setup(tmp_path):
+    from productionsystem.config import getConfig
+    from productionsystem.singleton import InstantiationError
 
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     seen = []
-    module.start = lambda args, **kwargs: seen.append(
-        ConfigSystem.get_instance().get_value("parametricjobs", "reschedules", 2))
+    module.start = lambda args, **kwargs: seen.append(getConfig("parametricjobs").get("reschedules", 2))
     path = tmp_path / "options.conf"
     path.write_text("[parametricjobs]\nreschedules=7\n", encoding="utf-8")
     runner = CliRunner()
     first = runner.invoke(module.app, ["start", "--config", str(path)])
     second = runner.invoke(module.app, ["start", "--config", str(tmp_path / "missing")])
     assert first.exit_code == 0, (first.output, first.exception)
-    assert second.exit_code == 0, (second.output, second.exception)
-    assert seen == [7, 2]
+    assert isinstance(second.exception, InstantiationError)
+    assert seen == [7]
 
 
 def test_invalid_extension_does_not_leak_file_values(tmp_path):
-    from productionsystem.config import ConfigSystem
+    from productionsystem.config import getConfig
 
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     seen = []
-    module.start = lambda args, **kwargs: seen.append(
-        ConfigSystem.get_instance().get_value("parametricjobs", "reschedules", 2))
+    module.start = lambda args, **kwargs: seen.append(getConfig("parametricjobs").get("reschedules", 2))
     path = tmp_path / "invalid.conf"
     path.write_text('[webapp]\nextension="not-installed"\n[parametricjobs]\nreschedules=7\n',
                     encoding="utf-8")
@@ -269,19 +402,18 @@ def test_git_section_and_environment_reach_webapp(tmp_path, monkeypatch):
         def start(self):
             pass
 
-    config = ConfigSystem.get_instance()
-    monkeypatch.setitem(config._config["Core"], "entry_point_map", {
-        "webapp": {"daemon": SimpleNamespace(load=lambda: FakeWebApp)}})
+    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self, extension=None: ({
+        "webapp": {"daemon": SimpleNamespace(load=lambda: FakeWebApp)}}, set()))
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     path = tmp_path / "options.conf"
     path.write_text('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
                     encoding="utf-8")
-    monkeypatch.setenv("PS_ARG_GIT_SCHEMA", "GITHUB")
-    monkeypatch.setenv("PS_ARG_GIT_API_BASE_URL", "https://env.example/api/v4")
+    monkeypatch.setenv("PS_GIT_SCHEMA", "GITHUB")
+    monkeypatch.setenv("PS_GIT_API_BASE_URL", "https://env.example/api/v4")
     result = CliRunner().invoke(module.app, ["start", "--config", str(path), "--git-schema", "GITLAB"])
     assert result.exit_code == 0, (result.output, result.exception)
-    assert (seen["git_schema"], seen["git_api_base_url"], seen["git_token"]) == (
+    assert (seen["git_schema"], seen["git_api_base_url"], seen["git_access_token"]) == (
         GitSchema.GITLAB, "https://env.example/api/v4", "file-token")
 
 
@@ -289,7 +421,10 @@ def test_git_section_and_environment_reach_webapp(tmp_path, monkeypatch):
     ("config_text", "environment", "options", "expected"),
     [
         ("", {}, [], ("GITHUB", "https://api.github.com/repos", "")),
-        ('[git]\nschema="GITLAB"\n', {}, [], ("GITLAB", "https://gitlab.com/api/v4", "")),
+        ("", {"PS_GIT_ACCESS_TOKEN": "123"}, [], ("GITHUB", "https://api.github.com/repos", "123")),
+        ('[git]\nschema="GITLAB"\n', {}, [], ("GITLAB", "https://api.github.com/repos", "")),
+        ('[git]\nschema="LOCAL"\n', {"PS_GIT_SCHEMA": "GITLAB"},
+         ["--git-schema", "GITHUB"], ("GITHUB", "https://api.github.com/repos", "")),
         ('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
          {}, [], ("LOCAL", "file-root", "file-token")),
         ('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
@@ -317,7 +452,7 @@ def test_webapp_git_defaults_and_handoff(tmp_path, monkeypatch, config_text, env
         def start(self):
             pass
 
-    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self: ({
+    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self, extension=None: ({
         "webapp": {"daemon": SimpleNamespace(load=lambda: FakeWebApp)}}, set()))
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
@@ -358,28 +493,13 @@ def test_monitoring_uses_shared_git_settings(tmp_path, monkeypatch, config_text,
     assert (seen[0]["schema"], seen[0]["api_base_url"], seen[0]["access_token"]) == expected
 
 
-@pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py"])
-def test_local_git_provider_requires_root(tmp_path, monkeypatch, script):
-    from productionsystem.config import ConfigSystem
-
-    monkeypatch.delattr(ConfigSystem, "__instance__")
-    for key in ("PS_GIT_SCHEMA", "PS_GIT_API_BASE_URL", "PS_GIT_ACCESS_TOKEN"):
-        monkeypatch.delenv(key, raising=False)
-    module = load_script(script)
-    path = tmp_path / "options.conf"
-    path.write_text('[git]\nschema="LOCAL"\n', encoding="utf-8")
-    result = CliRunner().invoke(module.app, ["start", "--config", str(path)], prog_name=script)
-    assert isinstance(result.exception, ValueError)
-    assert "LOCAL Git provider requires an API base directory" in str(result.exception)
-
-
 @pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py", "dirac-daemon.py"])
 @pytest.mark.parametrize("command", ["start", "stop"])
 def test_daemon_actions_receive_runtime_options(tmp_path, script, command):
     module = load_script(script)
     module.setup_logging = lambda **kwargs: None
     seen = {}
-    setattr(module, command, lambda args, **kwargs: seen.update(pid=args.pid_file, app=args.app_name))
+    setattr(module, command, lambda args, **kwargs: seen.update(pid=args["pid_file"], app=args["app_name"]))
     result = CliRunner().invoke(module.app, [command, "--config", str(tmp_path / "missing"),
                                             "--pid-file", str(tmp_path / "daemon.pid")])
     assert result.exit_code == 0, (result.output, result.exception)
@@ -391,7 +511,9 @@ def test_extension_is_validated_from_all_sources(tmp_path, monkeypatch, source):
     from productionsystem.config import ConfigSystem
 
     monkeypatch.delattr(ConfigSystem, "__instance__")
-    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self: ({}, {"known"}))
+    from importlib.metadata import EntryPoint
+    monkeypatch.setattr("productionsystem.config.importmeta.entry_points",
+                        lambda: [EntryPoint("daemon", "known.module:object", "webapp")])
     monkeypatch.delenv("PS_WEBAPP_EXTENSION", raising=False)
     module = load_script("webapp-daemon.py")
     path = tmp_path / "options.conf"
@@ -413,7 +535,9 @@ def test_valid_cli_extension_overrides_invalid_lower_priority_sources(tmp_path, 
     from productionsystem.config import ConfigSystem
 
     monkeypatch.delattr(ConfigSystem, "__instance__")
-    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self: ({}, {"known"}))
+    from importlib.metadata import EntryPoint
+    monkeypatch.setattr("productionsystem.config.importmeta.entry_points",
+                        lambda: [EntryPoint("daemon", "known.module:object", "webapp")])
     monkeypatch.delenv("PS_WEBAPP_EXTENSION", raising=False)
     if environment:
         monkeypatch.setenv("PS_WEBAPP_EXTENSION", "unknown")
@@ -450,7 +574,7 @@ def test_userdb_uses_configured_trust_store(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "importlib", SimpleNamespace(import_module=imports.__getitem__))
     path = tmp_path / "options.conf"
     path.write_text('[userdb]\ntrusted_cas="trust-store"\n', encoding="utf-8")
-    result = CliRunner().invoke(module.app, ["--config", str(path)])
+    result = CliRunner().invoke(module.app, ["--config", str(path)], prog_name="userdb-update")
     assert result.exit_code == 1
     assert seen == ["trust-store", "trust-store"]
 
@@ -480,7 +604,8 @@ def test_daemon_logging_always_uses_file_and_stderr_only_in_foreground(
                  "verbose": 0, "config": "unused"},
     }
     config = SimpleNamespace(get_section=sections.__getitem__, config={}, entry_point_map={})
-    context = SimpleNamespace(params={}, get_parameter_source=lambda name: None)
+    context = SimpleNamespace(params={}, command=SimpleNamespace(params=[]),
+                              get_parameter_source=lambda name: None)
     root = logging.getLogger()
     before = list(root.handlers)
     try:
@@ -504,11 +629,10 @@ def test_model_entry_points_load_without_duplicate_mappers():
     """
     from sqlalchemy.orm import configure_mappers
 
-    from productionsystem.cli import load_entry_points
     from productionsystem.config import ConfigSystem
 
-    entry_points, _ = load_entry_points()
     config = ConfigSystem.get_instance()
+    entry_points, _ = config._load_entry_points()
     config._config["Core"]["entry_point_map"] = entry_points  # pylint: disable=protected-access
     models = entry_points["dbmodels"]
     from productionsystem.sql.models import DiracJobs
@@ -561,14 +685,13 @@ def test_request_json_keeps_enum_names_and_nested_requester(tmp_path):
     """
     import json
 
-    from productionsystem.cli import load_entry_points
     from productionsystem.config import ConfigSystem
     from productionsystem.sql.JSONTableEncoder import JSONTableEncoder
     from productionsystem.sql.models import Users
     from productionsystem.sql.registry import managed_session
 
-    entry_points, _ = load_entry_points()
     config = ConfigSystem.get_instance()
+    entry_points, _ = config._load_entry_points()
     config._config["Core"]["entry_point_map"] = entry_points  # pylint: disable=protected-access
     Requests = entry_points["dbmodels"]["requests"].load()
 

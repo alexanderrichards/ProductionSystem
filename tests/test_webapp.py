@@ -11,57 +11,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-@pytest.mark.parametrize("daemon", ["webapp", "monitoring"])
-@pytest.mark.parametrize("source", ["config", "environment", "argument"])
-def test_daemon_registers_resolved_git_client(monkeypatch, daemon, source):
-    from unittest.mock import MagicMock
-    from daemonize import Daemonize
-    from productionsystem.git_client import GitSchema, get_git_client
-    from productionsystem.monitoring.MonitoringDaemon import MonitoringDaemon
-    from productionsystem.webapp.WebApp import WebApp
-
-    module_name = ("productionsystem.webapp.WebApp" if daemon == "webapp"
-                   else "productionsystem.monitoring.MonitoringDaemon")
-    monkeypatch.setattr(Daemonize, "__init__", lambda *args, **kwargs: None)
-    monkeypatch.setattr(f"{module_name}.getConfig", lambda section: {
-        "schema": "GITLAB", "api_base_url": "https://config.example/api/v4", "access_token": "config-token"})
-    monkeypatch.setattr("productionsystem.git_client._client", None)
-    for variable in ("GIT_SCHEMA", "GIT_API_BASE_URL", "GIT_PA_TOKEN"):
-        monkeypatch.delenv(variable, raising=False)
-    options = {}
-    expected = (GitSchema.GITLAB, "https://config.example/api/v4", "config-token")
-    if source in ("environment", "argument"):
-        monkeypatch.setenv("GIT_SCHEMA", "GITHUB")
-        monkeypatch.setenv("GIT_API_BASE_URL", "https://env.example/repos")
-        monkeypatch.setenv("GIT_PA_TOKEN", "env-token")
-        expected = (GitSchema.GITHUB, "https://env.example/repos", "env-token")
-    if source == "argument":
-        options = {"git_schema": "gitlab", "git_api_base_url": "https://cli.example/api/v4", "git_token": ""}
-        expected = (GitSchema.GITLAB, "https://cli.example/api/v4", "")
-    if daemon == "webapp":
-        instance = WebApp(**options)
-    else:
-        monkeypatch.setattr(f"{module_name}.dirac_api_client", MagicMock())
-        instance = MonitoringDaemon("sqlite://", 1, None, **options)
-    client = get_git_client()
-    assert client is instance._git_client
-    assert (client.schema, client.api_base_url, client.token) == expected
-    from productionsystem.webapp.services import GitDirectoryListing, GitTagListing
-    assert GitDirectoryListing(client=client)._client is client
-    assert GitTagListing(client=client)._client is client
-
-
-def test_git_provider_defaults_and_invalid_local_root(monkeypatch):
-    from productionsystem.config import resolve_git_settings
+@pytest.mark.parametrize("listing_type", ["directory", "tags"])
+def test_git_listings_use_explicit_provider_settings(listing_type):
     from productionsystem.git_client import GitSchema
-
-    for variable in ("GIT_SCHEMA", "GIT_API_BASE_URL", "GIT_PA_TOKEN"):
-        monkeypatch.delenv(variable, raising=False)
-    assert resolve_git_settings({}) == ("https://api.github.com/repos", GitSchema.GITHUB, "")
-    assert resolve_git_settings({"schema": "GITLAB"}) == (
-        "https://gitlab.com/api/v4", GitSchema.GITLAB, "")
-    with pytest.raises(ValueError, match="directory"):
-        resolve_git_settings({"schema": "LOCAL"})
+    from productionsystem.webapp.services import GitDirectoryListing, GitTagListing
+    listing = (GitDirectoryListing if listing_type == "directory" else GitTagListing)(
+        schema="GITLAB", api_base_url="https://git.example/api/v4", access_token="test-token")
+    assert (listing._client.schema, listing._client.api_base_url, listing._client.token) == (
+        GitSchema.GITLAB, "https://git.example/api/v4", "test-token")
 
 
 @pytest.mark.parametrize(

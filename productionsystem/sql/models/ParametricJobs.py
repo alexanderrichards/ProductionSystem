@@ -193,27 +193,40 @@ class ParametricJobs(SQLTableBase):
             self.log = ''  # defaults NULL sometimes
         self.log += "%s %s\n" % (timestamp(), log)
 
-    def _remove_dirac_jobs(self):
+    def _remove_dirac_jobs(self, job_ids=None):
         """
         Remove dirac_jobs from the DIRAC system.
 
-        Returns:
-            None. Removes associated DIRAC jobs when present and logs cleanup failures.
-        """
-        if not self.dirac_jobs:
-            return
+        Args:
+            job_ids: Explicit IDs to clean up, or None to use persisted jobs.
 
-        dirac_ids = [job.id for job in self.dirac_jobs]
+        Returns:
+            tuple[set[int], set[int]]: Sets of successfully cleaned up and failed job IDs.
+        """
+        dirac_ids = list(job_ids) if job_ids is not None else [job.id for job in self.dirac_jobs]
+        if not dirac_ids:
+            return set(), set()
+
+        success_cleanup = set()
+        failed_cleanup = set()
         for ids in igroup(dirac_ids, 1000):
             try:
                 with dirac_api_client() as dirac:
                     self.logger.info("Killing/deleting %d DIRAC job(s).", len(ids))
-                    dirac.killJob(ids)
-                    dirac.deleteJob(ids)
+                    for result in (dirac.killJob(ids), dirac.deleteJob(ids)):
+                        if not result["OK"]:
+                            failed_cleanup.update(ids)
+                            self.logger.error("DIRAC cleanup failed: %s", result.get("Message", "unknown error"))
+                            break
+                    else:
+                        success_cleanup.update(ids)
+
             except BaseException:
+                failed_cleanup.update(ids)
                 self.logger.exception("Error doing DIRAC tidy up of %d job(s). Cleaning up local "
                                       "system and forgetting about the (possibly) orphaned jobs "
                                       "on DIRAC system", len(ids))
+        return success_cleanup - failed_cleanup, failed_cleanup
 
 #    @abstractmethod
     def _setup_dirac_job(self,
@@ -286,7 +299,11 @@ class ParametricJobs(SQLTableBase):
                     self.logger.exception("Error submitting parametric job %d.%d: %s",
                                           self.request_id, self.id, err)
                     self.status = LocalStatus.FAILED
-                    self._remove_dirac_jobs()  # Clean up Dirac jobs that may have been created
+                    _, failed_removal = self._remove_dirac_jobs(dirac_job_ids)
+                    self.dirac_jobs.extend(DiracJobs(id=job_id, parametricjob_id=self.id, request_id=self.request_id,
+                                           requester_id=self.requester_id, status=DiracStatus.RECEIVED)
+                                           for job_id in failed_removal)
+                    self.num_jobs = len(self.dirac_jobs)
                     return
 
                 if not result['OK']:
@@ -295,7 +312,11 @@ class ParametricJobs(SQLTableBase):
                     self.logger.error("DIRAC error submitting parametricjob %d.%d: %s",
                                       self.request_id, self.id, result['Message'])
                     self.status = LocalStatus.FAILED
-                    self._remove_dirac_jobs()  # Clean up Dirac jobs that may have been created
+                    _, failed_removal = self._remove_dirac_jobs(dirac_job_ids)
+                    self.dirac_jobs.extend(DiracJobs(id=job_id, parametricjob_id=self.id, request_id=self.request_id,
+                                           requester_id=self.requester_id, status=DiracStatus.RECEIVED)
+                                           for job_id in failed_removal)
+                    self.num_jobs = len(self.dirac_jobs)
                     return
 
                 created_ids = result['Value']

@@ -35,14 +35,15 @@ Discovery identifies a project using the top-level module named by an entry
 point. Install the extension distribution in every relevant environment and
 restart processes after changing metadata.
 
-.. important::
+Select the extension with ``--extension`` or the daemon section's ``extension``
+setting. Only that project is overlaid on the base entries. Each matching entry
+is replaced independently, so an extension providing only a ``jinja2_loader``
+retains the base webapp daemon. With no extension selected, only base entries
+are used. Set the same extension in each daemon that uses its models.
 
-   The current discovery helper merges every installed extension project,
-   replacing complete group mappings with ``dict.update``. The ``--extension``
-   option validates that a name was discovered; it does not isolate loading
-   to that one extension. Do not install competing implementations of the
-   same group and assume the option chooses a deterministic winner. Provide
-   the complete group mapping your deployment needs and test the resolved map.
+Extensions needing a Git client can construct one from the resolved ``[git]``
+section, as shown in the repository README. There is no process-global client
+registry; this also works in the monitoring daemon.
 
 The fixed models/schemas ``Services``, ``Service``, ``Users``, ``User``,
 ``DiracJobs``, and ``DiracJob`` always use built-in definitions.

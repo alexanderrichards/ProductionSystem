@@ -166,10 +166,14 @@ class ConfigSystem(object):
             app_name = cli_arg_context.command_path.split()[0].removesuffix(".py")
             app_config_section = app_name.removesuffix("-daemon").removesuffix("-update")
 
-            raw_parsed_params = cli_arg_context.params
-            raw_all_defaults = {p.name: p.default for p in cli_arg_context.command.params}
-            default_only = dict(set(raw_parsed_params.items()) & set(raw_all_defaults.items()))
-            params_only = dict(set(raw_parsed_params.items()) - set(raw_all_defaults.items()))
+            params_only = {}
+            default_only = {}
+            for arg, value in cli_arg_context.params.items():
+                match cli_arg_context.get_parameter_source(arg.replace(".", "_", 1)).name:
+                    case "COMMANDLINE":
+                        params_only[arg] = value
+                    case "DEFAULT":
+                        default_only[arg] = value
 
             # install CLI defaults
             for key, value in default_only.items():
@@ -181,7 +185,7 @@ class ConfigSystem(object):
             # self._config[app_config_section] = default_only.copy()
 
             # read configuration file
-            if ((raw_config_path := raw_parsed_params.get('config')) is not None
+            if ((raw_config_path := cli_arg_context.params.get('config')) is not None
                and os.path.exists((config_path := expand_path(raw_config_path)))):
                 self.read(config_path)
 

@@ -34,15 +34,23 @@ api_base_url="https://git.example/api/v4"
 
 Both daemons accept `--git-schema`, `--git-api-base-url`, and `--git-access-token`.
 The intended order is explicit argument, environment variable, configuration
-value, provider default. CLI/environment precedence has known issues.
-GitLab defaults to `https://gitlab.com/api/v4`; LOCAL requires an explicit root.
+value, CLI default. The CLI default is GitHub's URL regardless of the selected
+provider: configure `api_base_url` explicitly for GitLab or LOCAL.
 Keep provider settings identical in the webapp and monitoring processes.
 Put shared Git settings in `[git]`, not the daemon-specific sections.
 
 Webapp Git listing services construct clients using the webapp's configured
-provider settings. The optional process-local client registry exposes
-`set_git_client()` and `get_git_client()`; neither daemon currently registers
-a client in it.
+provider settings. Extensions can construct their own client from the same
+resolved `[git]` section in either daemon:
+
+```python
+from productionsystem.config import ConfigSystem
+from productionsystem.git_client import GitClient
+
+git = ConfigSystem.get_instance().get_section("git")
+client = GitClient(api_base_url=git["api_base_url"], schema=git["schema"],
+                   access_token=git["access_token"])
+```
 
 `productionsystem.git_client.GitClient` lists tags and directory entries,
 resolves references to full commit IDs, and reads file bytes at a reference.

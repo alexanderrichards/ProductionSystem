@@ -142,7 +142,7 @@ def start_command(
     _run(ctx, start, log_to_file=True)
 
 
-@app.command("stop")
+@app.command("stop", context_settings={"auto_envvar_prefix": "PS_DIRAC"})
 def stop_command(
         ctx: typer.Context,
         pid_file: str = typer.Option(DEFAULT_PID_FILE, "-p", "--pid-file"),

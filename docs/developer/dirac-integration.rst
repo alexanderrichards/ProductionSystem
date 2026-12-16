@@ -17,7 +17,7 @@ Configuration and transport
 ---------------------------
 
 Clients read ``monitoring.dirac_api_url``, remove a trailing slash, and use
-``http://dirac-daemon:18861`` with a warning when it is absent.
+``http://localhost:18861`` with a warning when it is absent.
 The transport uses an HTTPX client and supplies a 600-second request timeout.
 It recursively converts dictionaries to string-keyed mappings and tuples/sets
 to lists. Set iteration order is not a serialization guarantee.
@@ -26,11 +26,11 @@ The context managers close the pool even when the context body raises:
 
 .. code-block:: python
 
-   from productionsystem.cli import load_entry_points
    from productionsystem.config import ConfigSystem
 
-   config = ConfigSystem.setup("/srv/productionsystem/productionsystem.conf")
-   config.entry_point_map = load_entry_points()[0]
+   config = ConfigSystem.setup()
+   config.read("/srv/productionsystem/productionsystem.conf")
+   config.entry_point_map = config.load_entry_points()[0]
 
    from productionsystem.monitoring.diracrest.DiracRESTClient import (
        dirac_api_client,
