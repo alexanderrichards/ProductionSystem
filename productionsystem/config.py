@@ -341,42 +341,6 @@ class ConfigSystem(object):
         for section, section_updates in updates.items():
             self.update_section(section, section_updates)
 
-    # def setup_from_cli_args(self, section: str, arg_names: list[str], cli_args: dict[str, Any], default_map: dict[str, Any]):
-    #     if not isinstance(section, str):
-    #         raise TypeError("section must be a string.")
-    #     if not isinstance(default_map, dict):
-    #         raise TypeError("default_map must be a dictionary.")
-    #     if not isinstance(cli_args, dict):
-    #         raise TypeError("cli_args must be a dictionary.")
-
-    #     self._config[section] = default_map.copy()
-    #     config_path = expand_path(cli_args.get('config', "~/.config/productionsystem/productionsystem.conf"))
-    
-    #     if os.path.exists(config_path):
-    #         self.read(config_path)
-
-    #     import re
-    #     rr = re.compile(r"PS_(?P<match_section>[^_]+)_(?P<match_option>.*)")
-    #     env_var_map = defaultdict(dict)
-    #     for env_var, env_val in os.environ.items():
-    #         if (match := rr.match(env_var)):
-    #             env_var_map[match.group("match_section").lower()][match.group("match_option").lower()] = env_val
-    #     self.update(env_var_map)
-    #     self.update_section(section, cli_args)
-
-
-    #     entry_point_map, projects = load_entry_points()
-    #     extension = cli_args.get('extension')
-    #     if extension is not None and extension not in projects:
-    #         choices = ", ".join(sorted(projects)) or "none installed"
-    #         raise typer.BadParameter(
-    #             "Unknown extension %r; available extensions: %s" % (extension, choices),
-    #             param_hint="--extension",
-    #         )
-    #     self.entry_point_map = entry_point_map
-    #     cli_args['app_name'] = app_name
-  
-
     def read(self, filenames, ignore_errors=False):
         """
         Initialise the configuration system.
@@ -434,23 +398,3 @@ def getConfig(section):  # pylint: disable=invalid-name
         dict: A copy of the section configuration.
     """
     return ConfigSystem.get_instance().get_section(section)  # pylint: disable=no-member
-
-
-# def resolve_git_settings(config, *, schema=None, api_base_url=None, token=None):
-#     """Resolve explicit overrides, environment, section values, then defaults."""
-#     from .git_client import DEFAULT_GITHUB_API_BASE_URL, DEFAULT_GITLAB_API_BASE_URL, GitSchema
-
-#     schema = schema if schema is not None else os.environ.get("GIT_SCHEMA", config.get("schema", "GITHUB"))
-#     try:
-#         schema = schema if isinstance(schema, GitSchema) else GitSchema[schema.upper()]
-#     except (KeyError, AttributeError):
-#         raise ValueError("Unsupported Git schema") from None
-#     default_url = DEFAULT_GITLAB_API_BASE_URL if schema is GitSchema.GITLAB else DEFAULT_GITHUB_API_BASE_URL
-#     if schema is GitSchema.LOCAL:
-#         default_url = None
-#     api_base_url = api_base_url if api_base_url is not None else os.environ.get(
-#         "GIT_API_BASE_URL", config.get("api_base_url", default_url))
-#     if api_base_url is None:
-#         raise ValueError("LOCAL Git provider requires an API base directory")
-#     token = token if token is not None else os.environ.get("GIT_PA_TOKEN", config.get("access_token", ""))
-#     return api_base_url, schema, token
