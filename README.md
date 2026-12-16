@@ -21,7 +21,7 @@ is available at `http://localhost:18861/docs` while the daemon is running.
 
 Git settings use `PS_GIT_SCHEMA` and `PS_GIT_API_BASE_URL` to
 override the `[git]` configuration section; if absent,
-the intended defaults are `GITHUB` and `https://api.github.com/repos`.
+the defaults are `GITHUB` and `https://api.github.com/repos`.
 `PS_GIT_SCHEMA` selects `GITHUB`, `GITLAB`, or `LOCAL`.
 For LOCAL, the base is the directory containing the project paths.
 Prefer supplying credentials in `PS_GIT_ACCESS_TOKEN` rather than config files.
@@ -34,12 +34,8 @@ api_base_url="https://git.example/api/v4"
 
 Both daemons accept `--git-schema`, `--git-api-base-url`, and `--git-access-token`.
 The intended order is explicit argument, environment variable, configuration
-value, provider default. Currently, the webapp's unset Git options remain
-`None` instead of receiving defaults, and monitoring's CLI overrides do not
-update the shared `[git]` section. CLI/environment precedence also has known
-issues.
-For GitLab, use an API root such as `https://gitlab.com/api/v4`; LOCAL requires
-an explicit root.
+value, provider default. CLI/environment precedence has known issues.
+GitLab defaults to `https://gitlab.com/api/v4`; LOCAL requires an explicit root.
 Keep provider settings identical in the webapp and monitoring processes.
 Put shared Git settings in `[git]`, not the daemon-specific sections.
 

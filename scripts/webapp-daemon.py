@@ -12,7 +12,8 @@ import os
 
 import typer
 
-from productionsystem.cli import log_fds, setup_logging, stop_daemon
+from productionsystem.git_client import GitSchema, DEFAULT_GITHUB_API_BASE_URL
+from productionsystem.cli import log_fds, setup_logging, stop_daemon, dotted_key
 from productionsystem.config import ConfigSystem
 
 app = typer.Typer(help="Run the Production web server.", no_args_is_help=True)
@@ -49,7 +50,9 @@ def start(args, *, logger):
         if os.path.exists(dbpath):
             os.remove(dbpath)
 
-    entry_point_map = ConfigSystem.get_instance().entry_point_map
+    config_system = ConfigSystem.get_instance()
+    entry_point_map = config_system.entry_point_map
+    git_config = config_system.get_section("git")
 
     # Load WebApp class.
     ###########################################################################
@@ -72,9 +75,9 @@ def start(args, *, logger):
            socket_host=args["socket_host"],
            socket_port=args["socket_port"],
            thread_pool=args["thread_pool"],
-           git_schema=args["git_schema"],
-           git_access_token=args["git_access_token"],
-           git_api_base_url=args["git_api_base_url"],
+           git_schema=git_config["schema"],
+           git_access_token=git_config["access_token"],
+           git_api_base_url=git_config["api_base_url"],
            extra_jinja2_loader=extra_jinja2_loader,
            mock_mode=args["mock_mode"],
            app=args["app_name"],
@@ -84,7 +87,7 @@ def start(args, *, logger):
            foreground=args["foreground"]).start()
 
 
-def _run(ctx, values, action, log_to_file=False):
+def _run(ctx, action, log_to_file=False):
     """
     Run a web application daemon lifecycle action with parsed CLI values.
 
@@ -95,24 +98,26 @@ def _run(ctx, values, action, log_to_file=False):
         log_to_file: If True, log to the rotating file (plus stderr in the
             foreground); if False, log to stderr only.
     """
-    values.pop("ctx", None)
+    # values.pop("ctx", None)
     config = ConfigSystem.setup(cli_arg_context=ctx)
     logger = setup_logging(cli_arg_context=ctx, config=config, log_to_file=log_to_file)
 
-    # fix for the fact that git args are stored in git section of the config system
+    # # fix for the fact that git args are stored in git section of the config system
+    # cli_section = config.get_section("Core")["app_name"].removesuffix("-daemon")
+    # cli_args = config.get_section(cli_section)
+    # if "git" not in config.config:  # neither from config file [git] section nor PS_GIT_* env var
+    #     config.update_section("git", {
+    #         "schema": cli_args["git_schema"],
+    #         "api_base_url": cli_args["git_api_base_url"],
+    #         "access_token": cli_args["git_access_token"]
+    #     })
+    # else:  # has come from config file [git] section or PS_GIT_* env var so just add CLI options on top.
+    #     params_only = dict(set(ctx.params.items()) - set({p.name: p.default for p in ctx.command.params}.items()))
+    #     # update the git section with CLI parameters
+    #     config.update_section("git", {k.replace("git_", ""): v for k, v in params_only.items() if k.startswith("git_")})
+    #     config.update_section(cli_section, {"git_" + k: v for k, v in config.get_section("git").items()})
+    # action(args=config.get_section(cli_section), logger=logger)
     cli_section = config.get_section("Core")["app_name"].removesuffix("-daemon")
-    cli_args = config.get_section(cli_section)
-    if "git" not in config.config:  # neither from config file [git] section nor PS_GIT_* env var
-        config.update_section("git", {
-            "schema": cli_args["git_schema"],
-            "api_base_url": cli_args["git_api_base_url"],
-            "access_token": cli_args["git_access_token"]
-        })
-    else:  # has come from config file [git] section or PS_GIT_* env var so just add CLI options on top.
-        params_only = dict(set(ctx.params.items()) - set({p.name: p.default for p in ctx.command.params}.items()))
-        # update the git section with CLI parameters
-        config.update_section("git", {k.replace("git_", ""): v for k, v in params_only.items() if k.startswith("git_")})
-        config.update_section(cli_section, {"git_" + k: v for k, v in config.get_section("git").items()})
     action(args=config.get_section(cli_section), logger=logger)
 
 
@@ -121,14 +126,13 @@ def start_command(
         ctx: typer.Context,
         verbose: int = typer.Option(0, "-v", "--verbose", count=True),
         log_dir: str = typer.Option(DEFAULT_LOG_DIR, "-l", "--log-dir"),
-        dburl: str = typer.Option(
-            "sqlite:///" + os.path.join(os.getcwd(), "requests.db"), "-d", "--dburl"),
+        dburl: str = typer.Option("sqlite:///" + os.path.join(os.getcwd(), "requests.db"), "-d", "--dburl"),
         socket_host: str = typer.Option("0.0.0.0", help="Host address to listen on."),
         socket_port: int = typer.Option(8080, help="Port to listen on."),
         thread_pool: int = typer.Option(8, help="Number of server threads."),
-        git_schema: str | None = typer.Option(None, envvar="PS_GIT_SCHEMA", help="Git service schema."),
-        git_api_base_url: str | None = typer.Option(None, envvar="PS_GIT_API_BASE_URL", help="Git API base URL."),
-        git_access_token: str | None = typer.Option(None, envvar="PS_GIT_ACCESS_TOKEN", help="Git API access token."),
+        git_schema: GitSchema = typer.Option(GitSchema.GITHUB, envvar="PS_GIT_SCHEMA", help="Git service schema."),
+        git_api_base_url: str = typer.Option(DEFAULT_GITHUB_API_BASE_URL, envvar="PS_GIT_API_BASE_URL", help="Git API base URL."),
+        git_access_token: str = typer.Option("", envvar="PS_GIT_ACCESS_TOKEN", help="Git API access token."),
         pid_file: str = typer.Option(DEFAULT_PID_FILE, "-p", "--pid-file"),
         config: str = typer.Option(DEFAULT_CONFIG, "-c", "--config"),
         foreground: bool = typer.Option(False, help="Run in the foreground without forking, and also log to stderr."),
@@ -155,7 +159,8 @@ def start_command(
         mock_mode: If True, reset and seed a local mock database.
         extension: Optional installed extension name to activate.
     """
-    _run(ctx, locals(), start, log_to_file=True)
+    dotted_key(ctx, ["git_schema", "git_api_base_url", "git_access_token"])
+    _run(ctx, start, log_to_file=True)
 
 
 @app.command("stop", context_settings={"auto_envvar_prefix": "PS_WEBAPP"})
@@ -174,7 +179,7 @@ def stop_command(
         pid_file: Path to the daemon PID file.
         config: Path to the ProductionSystem configuration file.
     """
-    _run(ctx, locals() | {"mock_mode": False}, stop)
+    _run(ctx, stop)
 
 
 if __name__ == '__main__':

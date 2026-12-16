@@ -39,13 +39,10 @@ The old ``GIT_SCHEMA``, ``GIT_API_BASE_URL``, ``GIT_PA_TOKEN`` and
 
 .. warning::
 
-   The precedence and Git configuration above are not yet reliable. Explicit
-   CLI values equal to their defaults can lose precedence, and values read
-   directly from the environment remain strings. Unset webapp Git options
-   remain ``None`` instead of receiving provider defaults, and monitoring's
-   CLI Git overrides do not update the shared ``[git]`` section. Environment
-   overrides are loaded during CLI initialization, not by a standalone
-   ``ConfigSystem``.
+   The precedence above is not yet reliable. Explicit CLI values equal to
+   their defaults can lose precedence, and values read directly from the
+   environment remain strings. Environment overrides are loaded during CLI
+   initialization, not by a standalone ``ConfigSystem``.
    In particular, ``PS_DIRAC_CONFIG`` does not select the file for the DIRAC
    stop command. The current environment parser also cannot distinguish
    underscores in section names from the section/key separator.
@@ -186,11 +183,11 @@ Web application settings
    as ``limit_concurrency``; it is not a configured number of worker threads.
 
 ``schema`` in ``[git]`` / ``--git-schema``
-   Enum name: ``GITHUB`` (intended default), ``GITLAB``, or ``LOCAL``.
+   Enum name: ``GITHUB`` (default), ``GITLAB``, or ``LOCAL``.
 
 ``api_base_url`` in ``[git]`` / ``--git-api-base-url``
-   Provider API base. The intended GitHub default is ``https://api.github.com/repos``.
-   For GitLab, supply the API root ending in ``/api/v4``. For ``LOCAL``, supply
+   Provider API base. The defaults are ``https://api.github.com/repos`` for
+   GitHub and ``https://gitlab.com/api/v4`` for GitLab. For ``LOCAL``, supply
    the directory holding ``owner/repository`` checkouts.
 
 ``access_token`` in ``[git]`` / ``--git-access-token``

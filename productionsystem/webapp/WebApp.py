@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from productionsystem.apache_utils import get_dummy_user, get_verified_user
-from productionsystem.git_client import GitSchema
+from productionsystem.git_client import GitSchema, DEFAULT_GITHUB_API_BASE_URL
 from productionsystem.sql.registry import SessionRegistry
 from .services import CVMFSDirectoryListing, GitDirectoryListing, GitTagListing, HTMLPageServer, RESTfulAPI
 
@@ -34,7 +34,7 @@ class WebApp(Daemonize):
                  thread_pool=8,
                  git_schema=GitSchema.GITHUB,
                  git_access_token='',
-                 git_api_base_url="https://api.github.com/repos",
+                 git_api_base_url=DEFAULT_GITHUB_API_BASE_URL,
                  extra_jinja2_loader=None,
                  mock_mode=False,
                  **kwargs):

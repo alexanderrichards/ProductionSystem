@@ -285,6 +285,94 @@ def test_git_section_and_environment_reach_webapp(tmp_path, monkeypatch):
         GitSchema.GITLAB, "https://env.example/api/v4", "file-token")
 
 
+@pytest.mark.parametrize(
+    ("config_text", "environment", "options", "expected"),
+    [
+        ("", {}, [], ("GITHUB", "https://api.github.com/repos", "")),
+        ('[git]\nschema="GITLAB"\n', {}, [], ("GITLAB", "https://gitlab.com/api/v4", "")),
+        ('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
+         {}, [], ("LOCAL", "file-root", "file-token")),
+        ('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
+         {"PS_GIT_SCHEMA": "GITHUB", "PS_GIT_API_BASE_URL": "https://env.example",
+          "PS_GIT_ACCESS_TOKEN": "env-token"},
+         ["--git-schema", "GITLAB", "--git-access-token", "cli-token"],
+         ("GITLAB", "https://env.example", "cli-token")),
+    ],
+)
+def test_webapp_git_defaults_and_handoff(tmp_path, monkeypatch, config_text, environment, options, expected):
+    from types import SimpleNamespace
+    from productionsystem.config import ConfigSystem
+
+    monkeypatch.delattr(ConfigSystem, "__instance__")
+    for key in ("PS_GIT_SCHEMA", "PS_GIT_API_BASE_URL", "PS_GIT_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    seen = {}
+
+    class FakeWebApp:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(ConfigSystem, "_load_entry_points", lambda self: ({
+        "webapp": {"daemon": SimpleNamespace(load=lambda: FakeWebApp)}}, set()))
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    path = tmp_path / "options.conf"
+    path.write_text(config_text, encoding="utf-8")
+    result = CliRunner().invoke(
+        module.app, ["start", "--config", str(path), *options], prog_name="webapp-daemon.py")
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (seen["git_schema"], seen["git_api_base_url"], seen["git_access_token"]) == expected
+    git = ConfigSystem.get_instance().get_section("git")
+    assert (git["schema"], git["api_base_url"], git["access_token"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("config_text", "options", "expected"),
+    [
+        ("", [], ("GITHUB", "https://api.github.com/repos", "")),
+        ('[git]\nschema="LOCAL"\napi_base_url="file-root"\naccess_token="file-token"\n',
+         ["--git-schema", "GITLAB", "--git-access-token", "cli-token"],
+         ("GITLAB", "file-root", "cli-token")),
+    ],
+)
+def test_monitoring_uses_shared_git_settings(tmp_path, monkeypatch, config_text, options, expected):
+    from productionsystem.config import ConfigSystem
+
+    monkeypatch.delattr(ConfigSystem, "__instance__")
+    for key in ("PS_GIT_SCHEMA", "PS_GIT_API_BASE_URL", "PS_GIT_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    module = load_script("monitoring-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().get_section("git"))
+    path = tmp_path / "options.conf"
+    path.write_text(config_text, encoding="utf-8")
+    result = CliRunner().invoke(
+        module.app, ["start", "--config", str(path), *options], prog_name="monitoring-daemon.py")
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (seen[0]["schema"], seen[0]["api_base_url"], seen[0]["access_token"]) == expected
+
+
+@pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py"])
+def test_local_git_provider_requires_root(tmp_path, monkeypatch, script):
+    from productionsystem.config import ConfigSystem
+
+    monkeypatch.delattr(ConfigSystem, "__instance__")
+    for key in ("PS_GIT_SCHEMA", "PS_GIT_API_BASE_URL", "PS_GIT_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    module = load_script(script)
+    path = tmp_path / "options.conf"
+    path.write_text('[git]\nschema="LOCAL"\n', encoding="utf-8")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path)], prog_name=script)
+    assert isinstance(result.exception, ValueError)
+    assert "LOCAL Git provider requires an API base directory" in str(result.exception)
+
+
 @pytest.mark.parametrize("script", ["webapp-daemon.py", "monitoring-daemon.py", "dirac-daemon.py"])
 @pytest.mark.parametrize("command", ["start", "stop"])
 def test_daemon_actions_receive_runtime_options(tmp_path, script, command):

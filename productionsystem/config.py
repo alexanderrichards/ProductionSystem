@@ -172,7 +172,13 @@ class ConfigSystem(object):
             params_only = dict(set(raw_parsed_params.items()) - set(raw_all_defaults.items()))
 
             # install CLI defaults
-            self._config[app_config_section] = default_only.copy()
+            for key, value in default_only.items():
+                if "." in key:
+                    section, subkey = key.split(".", 1)
+                    self._config[section][subkey] = value
+                else:
+                    self._config[app_config_section][key] = value
+            # self._config[app_config_section] = default_only.copy()
 
             # read configuration file
             if ((raw_config_path := raw_parsed_params.get('config')) is not None
@@ -188,7 +194,13 @@ class ConfigSystem(object):
             self.update(env_var_map)
 
             # update the section with CLI parameters
-            self.update_section(app_config_section, params_only)
+            for key, value in params_only.items():
+                if "." in key:
+                    section, subkey = key.split(".", 1)
+                    self._config[section][subkey] = value
+                else:
+                    self._config[app_config_section][key] = value
+            # self.update_section(app_config_section, params_only)
 
             # set up the entry points and validate the extension
             entry_point_map, projects = self._load_entry_points()

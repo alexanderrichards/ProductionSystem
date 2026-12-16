@@ -72,6 +72,25 @@ def setup_logging(cli_arg_context: typer.Context, config: ConfigSystem, log_to_f
     logger.debug("Starting with entry point map:\n%s", pformat(config.entry_point_map))
     return logger
 
+def dotted_key(ctx: typer.Context, keys: list[str]):
+    """
+    Convert certain CLI argument keys to dotted notation.
+
+    Args:
+        ctx: Typer context containing parsed command option values.
+        keys: List of CLI argument keys to convert to dotted notation.
+
+    Returns:
+        dict: Updated context parameters with dotted keys for Git-related options.
+    """
+    for key in keys:
+        if key in ctx.params:
+            ctx.params[key.replace("_", ".", 1)] = ctx.params.pop(key)
+
+    for param in ctx.command.params:
+        if param.name in keys:
+            param.name = param.name.replace("_", ".", 1)
+
 
 def log_fds():
     """

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from enum import Enum
+from enum import StrEnum
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -27,16 +27,16 @@ class GitAuthenticationError(GitError):
 class GitUnavailableError(GitError):
     """The provider is unavailable or returned an invalid response."""
 
-class GitSchema(Enum):
+class GitSchema(StrEnum):
     """
     Git Schema Enum.
 
     Enum for describing different cloud git hosting APIs.
     """
 
-    GITHUB = 0
-    GITLAB = 1
-    LOCAL = 2
+    GITHUB = "GITHUB"
+    GITLAB = "GITLAB"
+    LOCAL = "LOCAL"
 
 DEFAULT_GITLAB_API_BASE_URL = r"https://gitlab.com/api/v4"
 DEFAULT_GITHUB_API_BASE_URL = r"https://api.github.com/repos"

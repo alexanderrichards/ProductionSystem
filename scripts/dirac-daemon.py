@@ -94,19 +94,17 @@ def start(args, *, logger):
                 foreground=args["foreground"]).start()
 
 
-def _run(ctx, section, values, action, log_to_file=False):
+def _run(ctx, action, log_to_file=False):
     """
     Run a DIRAC daemon lifecycle action with parsed CLI values.
     
     Args:
         ctx: Typer context used when applying config-file defaults.
-        section: Configuration section used for the command.
-        values: Parsed command option values.
         action: Lifecycle function to execute after setup.
         log_to_file: If True, log to the rotating file (plus stderr in the
             foreground); if False, log to stderr only.
     """
-    values.pop("ctx", None)
+    # values.pop("ctx", None)
     config = ConfigSystem.setup(cli_arg_context=ctx)
     logger = setup_logging(cli_arg_context=ctx, config=config, log_to_file=log_to_file)
     action(args=config.get_section(config.get_section("Core")["app_name"].removesuffix("-daemon")),
@@ -141,7 +139,7 @@ def start_command(
         mock_mode: If True, install mocked DIRAC modules before startup.
         extension: Optional installed extension name to activate.
     """
-    _run(ctx, "dirac", locals(), start, log_to_file=True)
+    _run(ctx, start, log_to_file=True)
 
 
 @app.command("stop")
@@ -160,7 +158,7 @@ def stop_command(
         verbose: Count of ``-v`` flags controlling log verbosity.
         config: Path to the ProductionSystem configuration file.
     """
-    _run(ctx, "dirac", locals(), stop)
+    _run(ctx, stop)
 
 
 if __name__ == '__main__':
