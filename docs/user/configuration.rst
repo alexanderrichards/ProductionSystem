@@ -37,13 +37,18 @@ The old ``GIT_SCHEMA``, ``GIT_API_BASE_URL``, ``GIT_PA_TOKEN`` and
 ``access_token``. Replace the former ``--git-token`` option with
 ``--git-access-token``.
 
-Typer converts environment values for CLI options. For other settings, integer
-strings are converted to integers during initialization; other values remain
-strings. Boolean settings already present in the configuration are converted
-as booleans, and invalid boolean values are rejected. The first underscore
-after ``PS_`` separates the section from the key; section names containing
-underscores cannot be addressed by environment overrides. Underscores in keys
-are supported.
+Typer converts environment values for CLI options. For other settings, values
+are first parsed as Python literals, so for example ``12``, ``12.34``,
+``True``, ``None`` and ``[1, 2]`` become their corresponding Python values.
+Values that are not Python literals are then parsed as booleans when possible,
+including lowercase ``true`` and ``false``; otherwise they remain strings.
+These conversions are independent of any existing setting's type. An
+unrecognized boolean value is therefore retained as a string, which can be
+truthy and cause unexpected behavior. Check environment values carefully.
+
+The first underscore after ``PS_`` separates the section from the key; section
+names containing underscores cannot be addressed by environment overrides.
+Underscores in keys are supported.
 
 Environment overrides are loaded during CLI initialization, not by a
 standalone ``ConfigSystem.setup()`` or a later ``read()``.

@@ -264,7 +264,8 @@ def test_cli_boolean_overrides_invalid_lower_priority_environment(tmp_path, monk
     assert seen == [True]
 
 
-@pytest.mark.parametrize(("value", "expected"), [("0", 0), ("-7", -7), ("not-an-integer", "not-an-integer")])
+@pytest.mark.parametrize(("value", "expected"), [("0", 0), ("-7", -7), ("12.34", 12.34),
+                                                  ("not-an-integer", "not-an-integer")])
 @pytest.mark.parametrize("file_has_value", [False, True])
 def test_non_cli_environment_converts_integer_or_keeps_string(tmp_path, monkeypatch, value, expected, file_has_value):
     from productionsystem.config import getConfig
@@ -350,14 +351,19 @@ def test_environment_first_underscore_separates_section_and_option(tmp_path, mon
     assert seen == [{"bar_value": 2}]
 
 
-def test_invalid_non_cli_boolean_environment_is_rejected(tmp_path, monkeypatch):
+def test_unrecognized_non_cli_boolean_environment_is_left_as_string(tmp_path, monkeypatch):
+    from productionsystem.config import ConfigSystem
+
     module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().get_section("custom")["enabled"])
     path = tmp_path / "options.conf"
     path.write_text("[custom]\nenabled=True\n", encoding="utf-8")
     monkeypatch.setenv("PS_CUSTOM_ENABLED", "invalid")
     result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
-    assert result.exit_code != 0
-    assert "PS_CUSTOM_ENABLED" in result.output
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == ["invalid"]
 
 
 def test_invalid_cli_environment_value_is_rejected(tmp_path, monkeypatch):

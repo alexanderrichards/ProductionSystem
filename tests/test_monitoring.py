@@ -16,6 +16,7 @@ from productionsystem.sql.enums import LocalStatus
 @pytest.fixture
 def monitoring(config):
     """Load the daemon after model extension discovery has been initialized."""
+    pytest.importorskip("fcntl", reason="The monitoring daemon requires POSIX daemonize support")
     return importlib.import_module("productionsystem.monitoring.MonitoringDaemon")
 
 

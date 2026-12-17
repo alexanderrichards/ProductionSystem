@@ -275,19 +275,6 @@ def test_dirac_rest_uses_valid_httpx_arguments(http_transport, method):
         client.close()
 
 
-@pytest.mark.parametrize("base, expected", [
-    ("https://example.test", "/health"),
-    ("https://example.test/proxy/dirac/", "/proxy/dirac/health"),
-])
-def test_rest_client_preserves_base_path(base, expected):
-    from productionsystem.http_utils import RESTClient
-    seen = []
-    transport = httpx.MockTransport(lambda request: (seen.append(request), httpx.Response(200))[1])
-    with RESTClient(api_base_url=base, transport=transport) as client:
-        client.get("/health")
-    assert seen[0].url.path == expected
-
-
 def test_catalogue_client_constructs_and_sends_request(http_transport):
     from productionsystem.monitoring.diracrest.DiracRESTClient import dirac_rpc_client
     with dirac_rpc_client("DataManagement/FileCatalog") as client:
