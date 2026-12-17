@@ -41,6 +41,7 @@ class FixedJob(Job):
         """
         self._setParamValue("Priority", priority)
 
+
 class JobCall(BaseModel):
     """
     A method call used to construct a DIRAC job.
@@ -96,13 +97,14 @@ def _exception_handling(api):
         api (callable): Synchronous endpoint to invoke inside the error wrapper.
 
     Returns:
-        callable: Endpoint wrapper that preserves explicit HTTP errors and converts unexpected failures to 502 responses.
+        callable: Endpoint wrapper that preserves explicit HTTP errors and converts
+                  unexpected failures to 502 responses.
     """
     @wraps(api)
     def wrapped(*args, **kwargs):
         """
         Invoke the endpoint while preserving its HTTP error semantics.
-        
+
         Args:
             *args: Positional arguments passed to the wrapped endpoint.
             **kwargs: Keyword arguments passed to the wrapped endpoint.
@@ -123,6 +125,7 @@ def _exception_handling(api):
                                 detail="DIRAC API operation %r failed: %s" % (api.__qualname__, err)) from err
     return wrapped
 
+
 def create_app():
     """
     Create the DIRAC environment FastAPI application.
@@ -136,7 +139,7 @@ def create_app():
     def health():
         """
         Return a health response when the service is available.
-        
+
         Returns:
             dict[str, str]: Health status payload.
         """

@@ -8,31 +8,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from contextlib import AbstractContextManager
 from typing import Generator, TypeAlias
 from contextlib import contextmanager
 
 import httpx
 
 from productionsystem.config import getConfig
+from productionsystem.http_utils import HTTPMethod, RESTClient
 
 DEFAULT_API_URL = "http://localhost:18861"
 REQUEST_TIMEOUT = 600
-# _configured_api_url = None
 logger = logging.getLogger(__name__)
-
-
-# def configure_api_url(url):
-#     """Set the default DIRAC API URL for this process."""
-#     global _configured_api_url  # pylint: disable=global-statement
-#     _configured_api_url = url.rstrip("/")
-
-
-# def _api_url(url=None):
-#     if url is not None:
-#         return url.rstrip("/")
-#     if _configured_api_url is not None:
-#         return _configured_api_url
-#     return getConfig("monitoring").get("dirac_api_url", DEFAULT_API_URL).rstrip("/")
 
 
 def _json_value(value):
@@ -41,7 +28,7 @@ def _json_value(value):
 
     Args:
         value (object): Value to convert; dictionary keys become strings and
-            tuples and sets become lists.
+                        tuples and sets become lists.
 
     Returns:
         object: JSON-compatible value with mappings, sequences, and set items converted recursively.
@@ -91,7 +78,7 @@ class DiracAPIJob:
         def record_call(*args, **kwargs):
             """
             Record a DIRAC method name and its supplied arguments.
-            
+
             Args:
                 *args: Positional arguments to record for the DIRAC method call.
                 **kwargs: Keyword arguments to record for the DIRAC method call.
@@ -124,69 +111,46 @@ class DiracAPIJob:
 DiracAPIJobClass: TypeAlias = type[DiracAPIJob]
 
 
-
-class _RESTClient:
-    """
-    Shared HTTP transport for DIRAC REST clients.
-
-    Resolve the base URL from monitoring configuration and own a reusable HTTPX
-    connection pool. Call ``close`` when the client is no longer needed.
-
-    Attributes:
-        api_url (str): Configured service URL without a trailing slash.
-        session (httpx.Client): HTTP client used for all requests.
-    """
-    def __init__(self):
-        """
-        Initialize the HTTP client using the configured DIRAC API URL.
-
-        Read ``dirac_api_url`` from the monitoring section and log a warning
-        before using ``DEFAULT_API_URL`` when no URL is configured.
-        """
-        self.api_url = getConfig("monitoring").get("dirac_api_url", "").rstrip("/")
-        if not self.api_url:
-            logger.warning("DIRAC API URL not configured, using default: %s", DEFAULT_API_URL)
-            self.api_url = DEFAULT_API_URL
-        self.session = httpx.Client()
-
-    def close(self):
-        """
-        Close the underlying HTTP connection pool.
-
-        Release the resources owned by this client's HTTPX session. Subsequent
-        requests through the same session are not supported.
-        """
-        self.session.close()
-
-    def _request(self, method, path, payload):
-        """
-        Send a JSON request to the DIRAC REST service.
-
-        Args:
-            method (str): HTTP method.
-            path (str): API path relative to the configured base URL.
-            payload (object): JSON-serializable request body.
-
-        Returns:
-            object: Decoded JSON response.
-        """
-        response = self.session.request(
-            method,
-            self.api_url + path,
-            json=_json_value(payload),
-            timeout=REQUEST_TIMEOUT,
-        )
-        response.raise_for_status()
-        return response.json()
-
-
-class DiracAPIClient(_RESTClient):
+class DiracAPIClient(AbstractContextManager):
     """
     Client for DIRAC job resources.
 
     Submit recorded jobs, query statuses, and request rescheduling, cancellation,
     or deletion. Responses retain DIRAC's ``OK`` and ``Value`` result envelope.
     """
+    def __init__(self):
+        """
+        Initialize the DIRAC API client.
+
+        Sets up logging and the underlying REST client.
+        """
+        self._logger = logger.getChild(self.__class__.__qualname__)
+        api_base_url: str = getConfig("monitoring").get("dirac_api_url", "").rstrip("/")
+        if not api_base_url:
+            self._logger.warning("DIRAC API URL not configured, using default: %s", DEFAULT_API_URL)
+            api_base_url = DEFAULT_API_URL
+        self._client = RESTClient(api_base_url=api_base_url, raise_for_status=True)
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        """
+        Close the underlying REST client.
+
+        Args:
+            exc_type: Exception type if raised.
+            exc_value: Exception value if raised.
+            traceback: Traceback if an exception was raised.
+        Returns:
+            bool: False to propagate exceptions.
+        """
+        self.close()
+        return False
+
+    def close(self):
+        """
+        Close the underlying REST client.
+        """
+        self._client.close()
+
     def activeConnection(self):
         """
         Test the connection to the DIRAC API.
@@ -194,7 +158,7 @@ class DiracAPIClient(_RESTClient):
         Returns:
             bool: True when the health endpoint returns ``{"status": "ok"}``.
         """
-        response = self._request("GET", "/health", {})
+        response = self._client.get("/health", timeout=REQUEST_TIMEOUT).json()
         if not isinstance(response, dict) or response.get("status") != 'ok':
             return False
         return True
@@ -211,7 +175,7 @@ class DiracAPIClient(_RESTClient):
         """
         if not isinstance(job, DiracAPIJob):
             raise TypeError("job must be an instance of DiracAPIJob")
-        return self._request("POST", "/jobs", job.as_payload())
+        return self._client.post("/jobs", json=_json_value(job.as_payload()), timeout=REQUEST_TIMEOUT).json()
 
     def getJobStatus(self, job_ids: Iterable[int]):
         """
@@ -223,7 +187,8 @@ class DiracAPIClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC status response with integer job-ID keys when successful.
         """
-        result = self._request("POST", "/jobs/status", {"job_ids": list(job_ids)})
+        result = self._client.post("/jobs/status",
+                                   json=_json_value({"job_ids": list(job_ids)}), timeout=REQUEST_TIMEOUT).json()
         if result.get("OK") and isinstance(result.get("Value"), dict):
             result["Value"] = {int(key): value for key, value in result["Value"].items()}
         return result
@@ -238,7 +203,8 @@ class DiracAPIClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC getJobParameters response.
         """
-        return self._request("POST", "/jobs/parameters", {"job_ids": list(job_ids)})
+        return self._client.post("/jobs/parameters",
+                                 json=_json_value({"job_ids": list(job_ids)}), timeout=REQUEST_TIMEOUT).json()
 
     def getJobAttributes(self, job_ids: Iterable[int]):
         """
@@ -250,7 +216,8 @@ class DiracAPIClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC getJobAttributes response.
         """
-        return self._request("POST", "/jobs/attributes", {"job_ids": list(job_ids)})
+        return self._client.post("/jobs/attributes",
+                                 json=_json_value({"job_ids": list(job_ids)}), timeout=REQUEST_TIMEOUT).json()
 
     def rescheduleJob(self, job_ids: Iterable[int]):
         """
@@ -262,7 +229,8 @@ class DiracAPIClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC rescheduleJob response.
         """
-        return self._request("POST", "/jobs/reschedule", {"job_ids": list(job_ids)})
+        return self._client.post("/jobs/reschedule",
+                                 json=_json_value({"job_ids": list(job_ids)}), timeout=REQUEST_TIMEOUT).json()
 
     def killJob(self, job_ids: Iterable[int]):
         """
@@ -274,7 +242,8 @@ class DiracAPIClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC killJob response.
         """
-        return self._request("POST", "/jobs/kill", {"job_ids": list(job_ids)})
+        return self._client.post("/jobs/kill",
+                                 json=_json_value({"job_ids": list(job_ids)}), timeout=REQUEST_TIMEOUT).json()
 
     def deleteJob(self, job_ids: Iterable[int]):
         """
@@ -286,10 +255,12 @@ class DiracAPIClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC deleteJob response.
         """
-        return self._request("DELETE", "/jobs", {"job_ids": list(job_ids)})
+        # HTTPX’s delete() doesn’t accept json, Use request() instead of delete()
+        return self._client.request(HTTPMethod.DELETE, "/jobs",
+                                    json=_json_value({"job_ids": list(job_ids)}), timeout=REQUEST_TIMEOUT).json()
 
 
-class DiracCatalogueClient(_RESTClient):
+class DiracCatalogueClient(AbstractContextManager):
     """
     Client for DIRAC catalogue resources.
 
@@ -297,7 +268,7 @@ class DiracCatalogueClient(_RESTClient):
     RPC endpoint, using the shared JSON transport and connection pool.
 
     Attributes:
-        rpc_endpoint (str): Catalogue RPC service used for directory operations.
+        _rpc_endpoint (str): Catalogue RPC service used for directory operations.
     """
     def __init__(self, rpc_endpoint: str):
         """
@@ -306,8 +277,33 @@ class DiracCatalogueClient(_RESTClient):
         Args:
             rpc_endpoint (str): DIRAC RPC endpoint used for catalogue calls.
         """
-        super().__init__()
-        self.rpc_endpoint = rpc_endpoint
+        self._logger = logger.getChild(self.__class__.__qualname__)
+        api_base_url: str = getConfig("monitoring").get("dirac_api_url", "").rstrip("/")
+        if not api_base_url:
+            self._logger.warning("DIRAC API URL not configured, using default: %s", DEFAULT_API_URL)
+            api_base_url = DEFAULT_API_URL
+        self._client = RESTClient(api_base_url=api_base_url, raise_for_status=True)
+        self._rpc_endpoint = rpc_endpoint
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        """
+        Close the underlying REST client.
+
+        Args:
+            exc_type: Exception type if raised.
+            exc_value: Exception value if raised.
+            traceback: Traceback if an exception was raised.
+        Returns:
+            bool: False to propagate exceptions.
+        """
+        self.close()
+        return False
+
+    def close(self):
+        """
+        Close the underlying REST client.
+        """
+        self._client.close()
 
     def listDirectory(self, *args):
         """
@@ -319,11 +315,16 @@ class DiracCatalogueClient(_RESTClient):
         Returns:
             dict: Decoded DIRAC catalogue directory listing response.
         """
-        return self._request(
-            "POST",
-            "/catalogue/directories",
-            {"rpc_endpoint": self.rpc_endpoint, "args": args},
-        )
+        return self._client.post("/catalogue/directories",
+                                 json=_json_value({"rpc_endpoint": self._rpc_endpoint, "args": args}),
+                                 timeout=REQUEST_TIMEOUT).json()
+
+# The following context managers are strictly not necessary any more as DiracAPIClient and DiracCatalogueClient are
+# now context managers themselves and can be used directly with the `with` statement.
+# There are two reasons for retaining them:
+# 1. They provide a consistent interface for code that already uses these context managers. i.e. backward compatibility.
+# 2. As context managers crated using the @contextmanager decorator, they themselves can be used also as decorators
+#    for functions.
 
 
 @contextmanager
@@ -336,13 +337,10 @@ def dirac_rpc_client(rpc_endpoint: str) -> Generator[DiracCatalogueClient]:
 
     Yields:
         DiracCatalogueClient: Client whose HTTP pool is closed on context exit,
-        including when the context body raises an exception.
+                              including when the context body raises an exception.
     """
-    client = DiracCatalogueClient(rpc_endpoint)
-    try:
+    with DiracCatalogueClient(rpc_endpoint) as client:
         yield client
-    finally:
-        client.close()
 
 
 @contextmanager
@@ -352,13 +350,10 @@ def dirac_api_client() -> Generator[DiracAPIClient]:
 
     Yields:
         DiracAPIClient: Client for job and health operations. Its HTTP pool is
-        closed on context exit, including when the context body raises.
+                        closed on context exit, including when the context body raises.
     """
-    client = DiracAPIClient()
-    try:
+    with DiracAPIClient() as client:
         yield client
-    finally:
-        client.close()
 
 
 @contextmanager
@@ -367,11 +362,8 @@ def dirac_api_job_client() -> Generator[tuple[DiracAPIClient, DiracAPIJobClass]]
     Yield a DIRAC job REST client and a job definition class.
 
     Yields:
-        tuple[DiracAPIClient, DiracAPIJobClass]: Job client and local job recorder
-        class. The client's HTTP pool is closed when the context exits.
+        tuple[DiracAPIClient, DiracAPIJobClass]: Job client and local job recorder class. The client's HTTP
+                                                 pool is closed when the context exits.
     """
-    client = DiracAPIClient()
-    try:
+    with DiracAPIClient() as client:
         yield client, DiracAPIJob
-    finally:
-        client.close()
