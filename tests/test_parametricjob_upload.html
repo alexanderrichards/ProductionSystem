@@ -7,6 +7,7 @@
 <body>
 <h1>Parametricjob upload tests</h1>
 <pre id="results">Running...</pre>
+<div id="fixtures" hidden></div>
 <script src="https://code.jquery.com/jquery-3.3.1.min.js" integrity="sha256-FgpCb/KJQlLNfOu91ta32o/NMZxltwRo8QtmkMRdAu8=" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="../productionsystem/webapp/static_resources/parametricjob_upload.js"></script>
@@ -47,17 +48,32 @@ async function run_tests() {
         return new File([XLSX.write(workbook, {type: "array", bookType: type || "xlsx"})],
                         `jobs.${type || "xlsx"}`);
     };
-    var fixture = function() {
+    var fixture = function(create_request) {
         var input = document.createElement("input");
         var status = document.createElement("div");
         var button = document.createElement("button");
         var summary = document.createElement("div");
-        var upload = new ParametricJobUpload(input, status, button, summary, $("<form>"), (form, rows) => ({parametricjobs: rows}));
-        return {input, status, button, summary, upload};
+        // The confirm button uses requestSubmit(), which only fires submit on a connected form.
+        var form = document.createElement("form");
+        document.getElementById("fixtures").appendChild(form);
+        var sent = [];
+        var upload = new ParametricJobUpload(input, status, button, summary, form,
+                                             create_request || ((form, rows) => ({parametric_jobs: rows})));
+        // Mirrors the template's submit handler; sent holds what would be posted to the API.
+        $(form).on("submit", function(event) {
+            event.preventDefault();
+            var request_json = upload.prepareSubmission();
+            if (request_json !== null) sent.push(JSON.parse(request_json));
+        });
+        return {input, status, button, summary, form, sent, upload};
     };
     var select = function(fixture, files) {
         Object.defineProperty(fixture.input, "files", {value: files, configurable: true});
         return fixture.upload.read();
+    };
+    var preview = async function(fixture, files) {
+        await select(fixture, files);
+        fixture.form.requestSubmit();
     };
 
     await test("native types, trimmed headers, optional cells and blank rows", function() {
@@ -88,27 +104,27 @@ async function run_tests() {
         await test(`${type} is parsed locally using only the first worksheet`, async function() {
             var state = fixture();
             assert(state.button.disabled, "Submit should initially be disabled");
-            throws(() => state.upload.prepareSubmission(), "valid request preview");
+            throws(() => state.upload.prepareSubmission(), "valid Excel file");
             await select(state, [file([["site", "priority"], ["ANY", 3]], type)]);
             equal(state.upload.excel_rows, [{site: "ANY", priority: 3}]);
-            assert(!state.button.disabled, "Valid upload should enable submission");
+            assert(!state.button.disabled, "Valid upload should enable previewing");
             assert(state.status.textContent.includes('1 Excel row(s) from "Jobs"'), "Missing status");
             equal(JSON.parse(JSON.stringify({request: {
-                description: "Manual request", priority: "5", parametricjobs: state.upload.excel_rows
+                description: "Manual request", priority: "5", parametric_jobs: state.upload.excel_rows
             }})), {request: {
-                description: "Manual request", priority: "5", parametricjobs: [{site: "ANY", priority: 3}]
+                description: "Manual request", priority: "5", parametric_jobs: [{site: "ANY", priority: 3}]
             }});
         });
     }
     await test("invalid replacement and cancelled selection clear previous rows", async function() {
         var state = fixture();
-        await select(state, [file([["site"], ["ANY"]])]);
-        assert(!state.summary.hidden, "Valid upload should show preview");
+        await preview(state, [file([["site"], ["ANY"]])]);
+        assert(!state.summary.hidden, "Previewing a valid upload should show preview");
         await select(state, [file([["site"]])]);
         assert(state.summary.hidden && !state.summary.textContent, "Invalid upload must clear preview");
         assert(state.button.disabled, "Invalid replacement must disable submission");
         assert(state.input.validationMessage.includes("at least one"), "Missing validation error");
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
+        throws(() => state.upload.prepareSubmission(), "valid Excel file");
         await select(state, []);
         assert(state.button.disabled, "Cancelled selection must disable submission");
         assert(!state.input.validationMessage, "Old error should be cleared");
@@ -116,8 +132,8 @@ async function run_tests() {
     });
     await test("incorrect extension and unreadable workbooks display errors", async function() {
         var state = fixture();
-        await select(state, [new File(["bad"], "jobs.csv")]);
-        assert(state.status.textContent.includes(".xlsx or .xls"), "Missing extension error");
+        await select(state, [new File(["bad"], "jobs.txt")]);
+        assert(state.status.textContent.includes(".xlsx, .xls, or .csv"), "Missing extension error");
         await select(state, [new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "bad.xlsx")]);
         assert(state.button.disabled && state.input.validationMessage, "Unreadable file should fail");
     });
@@ -143,9 +159,10 @@ async function run_tests() {
         resolve(await file([["site"], ["OLD"]]).arrayBuffer());
         await old_read;
         equal(state.upload.excel_rows, [{site: "NEW"}]);
+        assert(!state.button.disabled, "Stale read must not disable submission");
+        state.form.requestSubmit();
         assert(state.summary.textContent.includes('"NEW"') &&
                !state.summary.textContent.includes('"OLD"'), "Stale upload must not replace preview");
-        assert(!state.button.disabled, "Stale read must not disable submission");
     });
     await test("a stale read error cannot invalidate a newer selection", async function() {
         var state = fixture();
@@ -153,7 +170,7 @@ async function run_tests() {
         var old_read = select(state, [{
             name: "old.xlsx", arrayBuffer: () => new Promise((resolve, fail) => {reject = fail;})
         }]);
-        await select(state, [file([["site"], ["NEW"]])]);
+        await preview(state, [file([["site"], ["NEW"]])]);
         reject(new Error("old file failed"));
         await old_read;
         equal(state.upload.excel_rows, [{site: "NEW"}]);
@@ -168,7 +185,7 @@ async function run_tests() {
             rows.push([`SITE-${index}`, index === 0 ? 0 : 3, false,
                        index === 2500 ? "middle value" : null]);
         }
-        await select(state, [file(rows)]);
+        await preview(state, [file(rows)]);
         assert(state.summary.textContent.includes("5000 parametricjob(s), 4 field(s)"), "Incorrect counts");
         var table = state.summary.querySelector("table");
         assert(table.tBodies[0].rows.length === 4, "Must render one row per field, not per Excel row");
@@ -185,7 +202,7 @@ async function run_tests() {
         var state = fixture();
         var long_value = "x".repeat(1000);
         var html_value = '<img src=x onerror="alert(1)">';
-        await select(state, [file([
+        await preview(state, [file([
             ["<script>", "priority", "enabled", "long_value"],
             [html_value, 0, false, long_value]
         ])]);
@@ -199,17 +216,17 @@ async function run_tests() {
         equal(table.tBodies[0].rows[3].cells[1].textContent,
               JSON.stringify(long_value).slice(0, 200) + "...");
         equal(state.upload.excel_rows[0].long_value, long_value);
-        await select(state, [file([["site"], ["replacement"]])]);
+        await preview(state, [file([["site"], ["replacement"]])]);
         assert(state.summary.querySelectorAll("table").length === 1, "Preview should be replaced");
         assert(!state.summary.textContent.includes(html_value), "Old preview values must be removed");
     });
     await test("selecting one job replaces examples and reset restores first/last", async function() {
         var state = fixture();
-        await select(state, [file([["site"], ["FIRST"], [], ["MIDDLE"], ["LAST"]])]);
+        await preview(state, [file([["site"], ["FIRST"], [], ["MIDDLE"], ["LAST"]])]);
         var original = JSON.stringify(state.upload.excel_rows);
         var input = state.summary.querySelector("input");
         var buttons = state.summary.querySelectorAll("button");
-        assert(!input.name && buttons[0].type === "button" && buttons[1].type === "button",
+        assert(!input.name && Array.from(buttons).every(button => button.type === "button"),
                "Preview controls must not submit or add fields to the request");
         input.value = "2";
         buttons[0].click();
@@ -229,13 +246,13 @@ async function run_tests() {
         equal(JSON.stringify(state.upload.excel_rows), original);
         input.value = "2";
         buttons[0].click();
-        await select(state, [file([["site"], ["REPLACEMENT"]])]);
+        await preview(state, [file([["site"], ["REPLACEMENT"]])]);
         assert(!state.summary.querySelector("input").value, "New upload should reset selection");
         assert(state.summary.querySelector("thead tr").cells.length === 2, "Single-row default stays compact");
     });
     await test("invalid preview selections preserve the previous table and do not block submission", async function() {
         var state = fixture();
-        await select(state, [file([["site"], ["FIRST"], ["LAST"]])]);
+        await preview(state, [file([["site"], ["FIRST"], ["LAST"]])]);
         var input = state.summary.querySelector("input");
         var buttons = state.summary.querySelectorAll("button");
         var table = state.summary.querySelector("table").textContent;
@@ -246,7 +263,8 @@ async function run_tests() {
                    `Missing validation message for "${value}"`);
             assert(input.getAttribute("aria-invalid") === "true", "Invalid selection should be marked");
             equal(state.summary.querySelector("table").textContent, table);
-            assert(!state.button.disabled && input.checkValidity(), "Preview errors must not block request submission");
+            assert(state.upload.payload && !state.upload.confirm_button.disabled && input.checkValidity(),
+                   "Preview errors must not block request submission");
         }
         input.value = "1";
         buttons[0].click();
@@ -265,12 +283,15 @@ async function run_tests() {
         state.upload.create_request = function(rows) {
             calls++;
             var first = rows.shift();
-            return {description: "Manual", parametricjobs: [
+            return {description: "Manual", parametric_jobs: [
                 {site: first.source, num_jobs: first.count, optional: undefined, metadata: {enabled: false}}
             ]};
         };
         await select(state, [file([["source", "count", "ignored"], ["ANY", 3, "secret"], ["LAST", 4, "unused"]])]);
         assert(state.status.textContent.includes('2 Excel row(s) from "Jobs"'), "Status must count source rows");
+        equal(calls, 0);
+        assert(state.summary.hidden && state.upload.payload === null, "Loading a file must not build the request");
+        state.form.requestSubmit();
         assert(state.summary.textContent.includes("1 parametricjob(s), 3 field(s)"), "Preview must count output jobs");
         var labels = Array.from(state.summary.querySelectorAll("tbody th"), cell => cell.textContent);
         equal(labels, ["site", "num_jobs", "metadata"]);
@@ -278,7 +299,7 @@ async function run_tests() {
                "Ignored input fields must not appear");
         equal(state.upload.excel_rows.length, 2);
         var request_json = JSON.stringify({request: state.upload.payload});
-        equal(JSON.parse(request_json), {request: {description: "Manual", parametricjobs: [
+        equal(JSON.parse(request_json), {request: {description: "Manual", parametric_jobs: [
             {site: "ANY", num_jobs: 3, metadata: {enabled: false}}
         ]}});
         equal(JSON.stringify({request: state.upload.payload}), request_json);
@@ -290,29 +311,31 @@ async function run_tests() {
     await test("hook errors and malformed jobs block submission but preserve loaded rows and allow recovery", async function() {
         var state = fixture();
         await select(state, [file([["site"], ["ANY"]])]);
-        for (var invalid of [null, {}, {parametricjobs: {}}, {parametricjobs: [null]}, {parametricjobs: [[]]}]) {
+        for (var invalid of [null, {}, {parametric_jobs: {}}, {parametric_jobs: [null]}, {parametric_jobs: [[]]}]) {
             state.upload.create_request = () => invalid;
-            state.upload.refreshRequest();
-            assert(state.button.disabled, "Invalid hook output must disable submission");
+            state.form.requestSubmit();
+            assert(!state.upload.confirm_button && state.upload.payload === null,
+                   "Invalid hook output must not offer submission");
+            assert(!state.button.disabled, "A failed preview must allow another attempt");
             assert(state.summary.textContent.includes("Unable to prepare request preview"), "Missing hook error");
             assert(!state.summary.querySelector("table"), "Stale preview must be cleared");
             assert(state.status.textContent.includes("Loaded 1 Excel row(s)"), "Keep loaded-row status");
-            throws(() => state.upload.prepareSubmission(), "valid request preview");
             equal(state.upload.excel_rows, [{site: "ANY"}]);
         }
         state.upload.create_request = () => {throw new Error("Hook failed");};
-        state.upload.refreshRequest();
+        state.form.requestSubmit();
         assert(state.summary.textContent.includes("Hook failed"), "Hook exception must be visible");
-        state.upload.create_request = rows => ({parametricjobs: rows});
-        state.upload.refreshRequest();
-        assert(!state.button.disabled && state.summary.querySelector("table"), "Fixed hook should recover");
+        state.upload.create_request = rows => ({parametric_jobs: rows});
+        state.form.requestSubmit();
+        assert(state.upload.confirm_button && state.summary.querySelector("table"), "Fixed hook should recover");
+        equal(state.sent, []);
     });
     await test("generated job selection uses the hook output count, not the uploaded row count", async function() {
         var state = fixture();
-        state.upload.create_request = rows => ({parametricjobs: rows.flatMap(row => [
+        state.upload.create_request = rows => ({parametric_jobs: rows.flatMap(row => [
             {site: row.source}, {site: row.source + "-extra"}
         ])});
-        await select(state, [file([["source", "ignored"], ["ANY", "unused"]])]);
+        await preview(state, [file([["source", "ignored"], ["ANY", "unused"]])]);
         assert(state.status.textContent.includes("Loaded 1 Excel row(s)"), "Keep source row count");
         assert(state.summary.textContent.includes("2 parametricjob(s), 1 field(s)"), "Count generated jobs and fields");
         var input = state.summary.querySelector("input");
@@ -324,80 +347,95 @@ async function run_tests() {
     });
     await test("serialization failures block submission and clear previously prepared JSON", async function() {
         var state = fixture();
-        await select(state, [file([["site"], ["ANY"]])]);
+        await preview(state, [file([["site"], ["ANY"]])]);
         var circular = {};
         circular.self = circular;
-        state.upload.create_request = () => ({parametricjobs: [circular]});
-        state.upload.refreshRequest();
-        assert(state.button.disabled && state.summary.textContent.includes("Unable to prepare request preview"),
+        state.upload.create_request = () => ({parametric_jobs: [circular]});
+        state.form.requestSubmit();
+        assert(!state.upload.confirm_button && state.summary.textContent.includes("Unable to prepare request preview"),
                "Serialization failure must be surfaced");
         assert(!state.summary.querySelector("table"), "Serialization failure must clear old preview");
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
+        equal(state.upload.payload, null);
     });
     await test("zero generated jobs show an empty summary with no selectors", async function() {
         var state = fixture();
-        state.upload.create_request = () => ({parametricjobs: []});
-        await select(state, [file([["site"], ["ANY"]])]);
+        state.upload.create_request = () => ({parametric_jobs: []});
+        await preview(state, [file([["site"], ["ANY"]])]);
         assert(state.summary.textContent.includes("0 parametricjob(s), 0 field(s)"), "Missing empty job count");
-        assert(!state.summary.querySelector("table, input, button"), "Empty list must not have examples or selectors");
-        equal(JSON.parse(JSON.stringify({request: state.upload.payload})), {request: {parametricjobs: []}});
+        assert(!state.summary.querySelector("table, input") && state.summary.querySelectorAll("button").length === 1,
+               "Empty list must offer only confirmation, without examples or selectors");
+        equal(JSON.parse(JSON.stringify({request: state.upload.payload})), {request: {parametric_jobs: []}});
     });
-    await test("owned form refreshes only for named inputs and guards pending submissions", async function() {
-        var state = fixture();
-        var form = document.createElement("form");
+    await test("form edits discard the preview without running the hook and only the confirm button sends", async function() {
         var priority = document.createElement("input");
         priority.name = "priority";
         priority.value = "3";
-        form.appendChild(priority);
-        form.appendChild(state.input);
-        form.appendChild(state.summary);
-        form.appendChild(state.button);
         var calls = 0;
-        state.upload = new ParametricJobUpload(state.input, state.status, state.button, state.summary, form, (owned_form, rows) => {
+        var state = fixture((owned_form, rows) => {
             calls++;
-            return {priority: priority.value, parametricjobs: rows.map(row => ({
+            return {priority: priority.value, parametric_jobs: rows.map(row => ({
                 site: row.site, priority: Number(priority.value)
             }))};
         });
-        assert(state.upload.form[0] === form, "Upload should own its file input's form");
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
+        state.form.appendChild(priority);
+        state.form.appendChild(state.summary);
+        throws(() => state.upload.prepareSubmission(), "valid Excel file");
         assert(!state.upload.submitting, "Failed preparation must not mark a submission as pending");
         await select(state, [file([["site"], ["ANY"]])]);
-        equal(calls, 1);
         priority.value = "8";
         $(priority).trigger("input");
+        equal(calls, 0);
+        assert(state.summary.hidden, "Editing before a preview must not show anything");
+
+        state.form.requestSubmit();
+        equal(calls, 1);
+        equal(state.upload.payload.parametric_jobs[0].priority, 8);
+        state.form.requestSubmit();
         equal(calls, 2);
-        equal(state.upload.payload.parametricjobs[0].priority, 8);
+        equal(state.sent, []);
+        $(state.summary.querySelector("input")).trigger("input");
+        assert(state.upload.payload && state.upload.confirm_button, "Preview controls must not discard the preview");
+
         priority.value = "5";
         $(priority).trigger("change");
-        equal(calls, 3);
-        var selector = state.summary.querySelector("input");
-        $(selector).trigger("input");
-        equal(calls, 3);
+        equal(calls, 2);
+        equal(state.upload.payload, null);
+        assert(!state.summary.querySelector("table, button") && state.summary.textContent.includes("discarded"),
+               "An edit must replace the preview with a notice");
+        assert(!state.button.disabled, "An edit must leave previewing available");
+        $(priority).trigger("change");
+        assert(state.summary.textContent.includes("discarded"), "Later edits must leave the notice in place");
+        state.form.requestSubmit();
         var dynamic = document.createElement("input");
         dynamic.name = "dynamic";
-        form.appendChild(dynamic);
+        state.form.appendChild(dynamic);
         $(dynamic).trigger("change");
+        equal(state.upload.payload, null);
+
+        state.form.requestSubmit();
         equal(calls, 4);
-        var request_json = state.upload.prepareSubmission();
-        assert(state.upload.submitting && state.button.disabled && state.input.disabled, "Pending controls must be disabled");
+        var confirm = state.upload.confirm_button;
+        confirm.click();
+        equal(calls, 4);
+        equal(state.sent, [{request: {priority: "5", parametric_jobs: [{site: "ANY", priority: 5}]}}]);
+        assert(state.upload.submitting && state.button.disabled && state.input.disabled && confirm.disabled,
+               "Pending controls must be disabled");
         equal(state.upload.prepareSubmission(), null);
         priority.value = "9";
         $(priority).trigger("input");
-        state.upload.refreshRequest();
+        state.form.requestSubmit();
         await state.upload.read();
         equal(calls, 4);
-        equal(JSON.stringify({request: state.upload.payload}), request_json);
-        equal(state.upload.payload.parametricjobs[0].priority, 5);
+        assert(state.upload.payload.parametric_jobs[0].priority === 5 && state.summary.querySelector("table"),
+               "A pending submission must keep its preview");
+
         state.upload.allowRetrySubmission();
         assert(!state.upload.submitting && !state.button.disabled && !state.input.disabled, "Retry must restore controls");
-        equal(calls, 5);
-        equal(state.upload.payload.parametricjobs[0].priority, 9);
-        state.upload.prepareSubmission();
-        state.upload.create_request = () => {throw new Error("Retry setup failed");};
-        state.upload.allowRetrySubmission();
-        assert(state.button.disabled && !state.input.disabled && !state.upload.submitting,
-               "Invalid retry setup should block submission but allow replacing the file");
+        assert(state.upload.payload === null && state.summary.hidden, "A failed submission must require a fresh preview");
+        equal(calls, 4);
+        state.form.requestSubmit();
+        state.upload.confirm_button.click();
+        equal(state.sent[1], {request: {priority: "9", parametric_jobs: [{site: "ANY", priority: 9}]}});
     });
     await test("constructor validates its callback and accepts native or jQuery forms", function() {
         var form = document.createElement("form");
@@ -410,16 +448,16 @@ async function run_tests() {
             assert(this === null, "Strict hooks must not receive the upload instance");
             assert(owned_form[0] === form, "Hook must receive its jQuery form");
             equal(rows, [{site: "ANY"}]);
-            return {parametricjobs: rows};
+            return {parametric_jobs: rows};
         };
         var upload = new ParametricJobUpload(input, status, button, null, form, hook);
         upload.excel_rows = [{site: "ANY"}];
         upload.refreshRequest();
-        assert(!button.disabled, "Explicit native form should be supported");
+        equal(upload.payload, {parametric_jobs: [{site: "ANY"}]});
         var sloppy_receiver;
         var jquery_upload = new ParametricJobUpload(input, status, button, null, $(form), function(owned_form, rows) {
             sloppy_receiver = this;
-            return {parametricjobs: rows};
+            return {parametric_jobs: rows};
         });
         jquery_upload.excel_rows = [{site: "ANY"}];
         jquery_upload.refreshRequest();
@@ -432,22 +470,22 @@ async function run_tests() {
     });
     await test("file replacement invalidates submissions while reading and after cancellation or failure", async function() {
         var state = fixture();
-        await select(state, [file([["site"], ["ANY"]])]);
+        await preview(state, [file([["site"], ["ANY"]])]);
         var resolve;
         var pending = select(state, [{
             name: "pending.xlsx", arrayBuffer: () => new Promise(done => {resolve = done;})
         }]);
         equal(state.upload.payload, null);
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
+        throws(() => state.upload.prepareSubmission(), "valid Excel file");
         assert(!state.upload.submitting, "Invalid submission must not lock the form");
         await select(state, []);
         resolve(await file([["site"], ["STALE"]]).arrayBuffer());
         await pending;
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
-        await select(state, [file([["site"], ["ANY"]])]);
+        throws(() => state.upload.prepareSubmission(), "valid Excel file");
+        await preview(state, [file([["site"], ["ANY"]])]);
         await select(state, [new File(["invalid"], "bad.csv")]);
         equal(state.upload.payload, null);
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
+        throws(() => state.upload.prepareSubmission(), "valid Excel file");
         state.upload.allowRetrySubmission();
         assert(state.button.disabled, "Retry without valid rows must not enable submission");
     });
@@ -456,19 +494,19 @@ async function run_tests() {
         await select(state, [file([["site"], ["ANY"]])]);
         var render = state.upload.showSummary;
         state.upload.showSummary = () => {throw new Error("Render failed");};
-        state.upload.refreshRequest();
+        state.form.requestSubmit();
         equal(state.upload.payload, null);
         assert(state.summary.textContent.includes("Render failed"), "Render error must be visible");
-        throws(() => state.upload.prepareSubmission(), "valid request preview");
+        assert(!state.upload.confirm_button, "A failed render must not offer submission");
         state.upload.showSummary = render;
-        state.upload.create_request = () => Promise.resolve({parametricjobs: []});
+        state.upload.create_request = () => Promise.resolve({parametric_jobs: []});
         state.upload.refreshRequest();
         assert(state.summary.textContent.includes("synchronous"), "Async hook should be rejected");
         for (var value of [Infinity, NaN, -Infinity, BigInt(1)]) {
-            state.upload.create_request = () => ({parametricjobs: [{value: value}]});
+            state.upload.create_request = () => ({parametric_jobs: [{value: value}]});
             state.upload.refreshRequest();
             equal(state.upload.payload, null);
-            assert(state.button.disabled, "Unserializable or invalid numbers must block submission");
+            assert(!state.upload.confirm_button, "Unserializable or invalid numbers must block submission");
         }
         state.upload.create_request = () => {throw "plain error";};
         state.upload.refreshRequest();
@@ -476,14 +514,14 @@ async function run_tests() {
     });
     await test("prepared payload is a frozen JSON snapshot detached from hook output", async function() {
         var state = fixture();
-        var output = {description: "Manual", parametricjobs: [{site: "ANY", omitted: undefined, metadata: {enabled: false}}]};
+        var output = {description: "Manual", parametric_jobs: [{site: "ANY", omitted: undefined, metadata: {enabled: false}}]};
         state.upload.create_request = () => output;
-        await select(state, [file([["site"], ["INPUT"]])]);
-        output.parametricjobs[0].site = "CHANGED";
+        await preview(state, [file([["site"], ["INPUT"]])]);
+        output.parametric_jobs[0].site = "CHANGED";
         assert(Object.isFrozen(state.upload.payload) &&
-               Object.isFrozen(state.upload.payload.parametricjobs[0].metadata), "Snapshot must be deeply frozen");
-        var json = state.upload.prepareSubmission();
-        equal(JSON.parse(json), {request: {description: "Manual", parametricjobs: [{site: "ANY", metadata: {enabled: false}}]}});
+               Object.isFrozen(state.upload.payload.parametric_jobs[0].metadata), "Snapshot must be deeply frozen");
+        state.upload.confirm_button.click();
+        equal(state.sent, [{request: {description: "Manual", parametric_jobs: [{site: "ANY", metadata: {enabled: false}}]}}]);
         equal(state.upload.prepareSubmission(), null);
     });
     await test("rejected asynchronous hooks are reported without unhandled promise rejections", async function() {
@@ -493,21 +531,28 @@ async function run_tests() {
         window.addEventListener("unhandledrejection", listener);
         try {
             state.upload.create_request = () => Promise.reject(new Error("Async hook failed"));
-            await select(state, [file([["site"], ["ANY"]])]);
+            await preview(state, [file([["site"], ["ANY"]])]);
             await new Promise(resolve => setTimeout(resolve, 20));
             equal(unhandled, 0);
-            assert(state.button.disabled && state.summary.textContent.includes("synchronous"),
+            assert(!state.upload.confirm_button && state.summary.textContent.includes("synchronous"),
                    "Rejected async hook must block submission with an explicit error");
         } finally {
             window.removeEventListener("unhandledrejection", listener);
         }
     });
-    await test("upload remains compatible when no summary element is supplied", async function() {
+    await test("without a summary element the request is built and sent in one step", async function() {
         var state = fixture();
         state.upload.summary = null;
         await select(state, [file([["site"], ["ANY"]])]);
         equal(state.upload.excel_rows, [{site: "ANY"}]);
-        assert(!state.button.disabled, "Optional preview must not block submission");
+        state.upload.create_request = () => {throw new Error("Hook failed");};
+        state.form.requestSubmit();
+        assert(!state.upload.submitting && state.status.textContent.includes("Hook failed"),
+               "Preparation errors must be reported in the status without sending");
+        state.upload.create_request = rows => ({parametric_jobs: rows});
+        state.form.requestSubmit();
+        equal(state.sent, [{request: {parametric_jobs: [{site: "ANY"}]}}]);
+        assert(state.upload.submitting && state.button.disabled, "Sending must lock the controls");
     });
     document.getElementById("results").textContent = results.join("\n");
     document.title = results.some(result => result.startsWith("FAIL")) ? "FAIL" : "PASS";

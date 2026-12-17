@@ -1,0 +1,13 @@
+FROM python:3.14.3-slim
+
+# install CVMFS and dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fuse3 mount \
+    && curl -fsSL https://cvmrepo.s3.cern.ch/cvmrepo/apt/cvmfs-release-latest_all.deb -o /tmp/cvmfs-release.deb \
+    && dpkg -i /tmp/cvmfs-release.deb \
+    && apt-get update && apt-get install -y --no-install-recommends cvmfs cvmfs-config-default \
+    && rm -rf /var/lib/apt/lists/* /tmp/cvmfs-release.deb
+
+COPY cvmfs_listing.py /usr/local/bin/cvmfs_listing.py
+
+# run CVMFS API listing server by default
+CMD ["python", "-u", "/usr/local/bin/cvmfs_listing.py"]
