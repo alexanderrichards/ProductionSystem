@@ -44,7 +44,9 @@ def test_custom_ca_paths(tmp_path, directory):
     path = tmp_path if directory else tmp_path / "ca.pem"
     with patch("productionsystem.http_utils.ssl.create_default_context") as factory:
         assert create_ssl_context(verify=str(path)) is factory.return_value
-    factory.assert_called_once_with(**{"capath" if directory else "cafile": str(path)})
+    factory.assert_called_once_with()
+    factory.return_value.load_verify_locations.assert_called_once_with(
+        **{"capath" if directory else "cafile": str(path)})
 
 
 @pytest.mark.parametrize("verify", [True, False])

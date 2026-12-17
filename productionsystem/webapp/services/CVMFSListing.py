@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Body, HTTPException
@@ -94,6 +95,12 @@ class CVMFSDirectoryListing(object):
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as err:
                 raise HTTPException(503, "CVMFS listing service unavailable") from err
         else:
+            root = Path('/cvmfs').resolve()
+            local_path = Path(path)
+            target = (root / local_path).resolve()
+            # protect from directory traversal attacks above /cvmfs and absolute paths
+            if local_path.is_absolute() or '..' in local_path.parts or not target.is_relative_to(root):
+                raise HTTPException(400, "Invalid CVMFS path")
             try:
                 _, dirs, files = next(os.walk(target))
             except StopIteration:

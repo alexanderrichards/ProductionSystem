@@ -96,12 +96,10 @@ Register it in the extension's ``pyproject.toml``:
 
    [project.entry-points.dbmodels]
    parametricjobs = "example_production.models:ExampleParametricJobs"
-   requests = "productionsystem.sql.models.Requests:Requests"
 
 The extension still needs normal package/build metadata and a dependency on
-the compatible Production System version. The example explicitly retains the
-built-in request entry because group mappings are replaced during discovery.
-If replacing other groups, include their required names too.
+the compatible Production System version. Entries not supplied by the extension,
+such as the built-in request model, remain available.
 
 The setup hook receives a writable, already-created ``runscript.sh`` and a
 managed directory. Flush buffered content before submission. Return a list
@@ -150,12 +148,11 @@ startup script. For example, an extension module can export:
 
    template_loader = PackageLoader("example_production", "templates")
 
-Register that object together with the web daemon entry:
+Register that object:
 
 .. code-block:: toml
 
    [project.entry-points.webapp]
-   daemon = "productionsystem.webapp.WebApp:WebApp"
    jinja2_loader = "example_production.templates:template_loader"
 
 Package the extension's template files in its distribution. The HTML service

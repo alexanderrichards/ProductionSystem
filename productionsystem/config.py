@@ -19,9 +19,10 @@ from collections import defaultdict
 from copy import deepcopy
 import importlib.metadata as importmeta
 from os.path import abspath, expanduser, expandvars, realpath
-from typing import Any
+from typing import Any, Annotated
 
 import typer
+from pydantic import BeforeValidator, TypeAdapter, ValidationError
 
 from .singleton import singleton, InstantiationError
 from .utils import expand_path
@@ -32,6 +33,7 @@ _ENV_PLACEHOLDER = re.compile(r"\$(?:(?P<escape>\$)|\{(?P<name>[A-Za-z_][A-Za-z0
 _ENV_VAR_REGEX = re.compile(r"PS_(?P<match_section>[^_]+)_(?P<match_option>.*)")
 _ENTRY_POINT_GROUPS = ('dbmodels', 'monitoring', 'webapp', 'webapp.services')
 
+_BOOL_ADAPTER = TypeAdapter(Annotated[bool, BeforeValidator(lambda v: v.strip() if isinstance(v, str) else v)])
 
 class ConfigEnvironmentError(ValueError):
     """
@@ -170,7 +172,8 @@ class ConfigSystem(object):
             default_only = {}
             for arg, value in cli_arg_context.params.items():
                 match cli_arg_context.get_parameter_source(arg.replace(".", "_", 1)).name:
-                    case "COMMANDLINE":
+                    # Typer already does the environment variable handling precedence for the CLI options
+                    case "COMMANDLINE" | "ENVIRONMENT":
                         params_only[arg] = value
                     case "DEFAULT":
                         default_only[arg] = value
@@ -194,6 +197,13 @@ class ConfigSystem(object):
             env_var_map = defaultdict(dict)
             for env_var, env_val in os.environ.items():
                 if (match := _ENV_VAR_REGEX.match(env_var)):
+                    try:
+                        env_val = ast.literal_eval(env_val)
+                    except (ValueError, SyntaxError):
+                        try:
+                            env_val = _BOOL_ADAPTER.validate_python(env_val)
+                        except ValidationError:
+                            pass
                     env_var_map[match.group("match_section").lower()][match.group("match_option").lower()] = env_val
             self.update(env_var_map)
 

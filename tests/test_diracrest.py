@@ -6,6 +6,7 @@ job recording, JSON conversion, and restoration of integer status keys.
 """
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -18,6 +19,16 @@ from productionsystem.monitoring.diracrest.DiracRESTClient import (
     DiracAPIClient,
     DiracAPIJob,
 )
+
+
+def test_import_does_not_initialize_configuration():
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import productionsystem.monitoring.diracrest.DiracRESTClient; "
+         "from productionsystem.config import ConfigSystem; ConfigSystem.setup()"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 class FakeJob:

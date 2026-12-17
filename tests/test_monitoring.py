@@ -277,6 +277,6 @@ def test_dirac_cleanup_continues_after_interrupt(monkeypatch, interrupt):
     monkeypatch.setattr(module, "dirac_api_client", lambda: nullcontext(client))
 
     job = ParametricJobs(request_id=1, id=1, requester_id=1, status=LocalStatus.APPROVED)
-    assert job._remove_dirac_jobs(range(1001)) is False
+    assert job._remove_dirac_jobs(range(1001)) == ({1000}, set(range(1000)))
     assert client.killJob.call_count == 2
     client.deleteJob.assert_called_once_with([1000])

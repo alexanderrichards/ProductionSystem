@@ -40,11 +40,10 @@ The old ``GIT_SCHEMA``, ``GIT_API_BASE_URL``, ``GIT_PA_TOKEN`` and
 Typer converts environment values for CLI options. For other settings, integer
 strings are converted to integers during initialization; other values remain
 strings. Boolean settings already present in the configuration are converted
-as booleans, and invalid boolean values are rejected. If two known section/key
-pairs map to the same environment name, that override is rejected as ambiguous.
-Section names containing underscores are matched when the section and key
-already appear in the configuration; otherwise the first underscore
-separates the section from the key.
+as booleans, and invalid boolean values are rejected. The first underscore
+after ``PS_`` separates the section from the key; section names containing
+underscores cannot be addressed by environment overrides. Underscores in keys
+are supported.
 
 Environment overrides are loaded during CLI initialization, not by a
 standalone ``ConfigSystem.setup()`` or a later ``read()``.

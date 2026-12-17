@@ -43,12 +43,9 @@ Existing test environment caveats
 
      python -m pytest tests/test_api.py -k 'not TestLiveServer'
 
-* DIRAC server tests import DIRAC-dependent modules during collection. Merely
-  deselecting a test by keyword does not prevent collection-time imports.
-  Use separate file selectors or a deliberately configured DIRAC test
-  environment. Some checked-in tests refer to older injected server/client
-  signatures; compare them with the current implementation when diagnosing
-  baseline failures.
+* DIRAC server tests use fake DIRAC modules and do not require a DIRAC
+  installation for collection. Real DIRAC integration still requires a
+  deliberately configured DIRAC environment.
 * Some utility path expectations are specific to a particular Windows home
   directory and ``OS`` environment variable. Treat failures on another host
   as platform-specific test assumptions, not proof of a path-expansion change.
@@ -118,10 +115,7 @@ page. Open it in a browser with CDN access and inspect the displayed PASS/FAIL
 results. It loads the helper from the checkout and does not need a running
 production server.
 
-The existing browser fixture includes older ``parametricjobs`` payload keys
-while the current helper expects ``parametric_jobs``. Treat those baseline
-failures as test drift to resolve in a browser-code change, not as evidence
-that the old key is still accepted by the current helper. For changes to the
+The browser fixture uses ``parametric_jobs`` payload keys. For changes to the
 helper, also use a disposable web application and browser checks.
 
 Exercise at least:

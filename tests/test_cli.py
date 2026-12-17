@@ -251,6 +251,19 @@ def test_cli_default_overrides_invalid_lower_priority_environment(tmp_path, monk
     assert seen == [8080]
 
 
+def test_cli_boolean_overrides_invalid_lower_priority_environment(tmp_path, monkeypatch):
+    module = load_script("webapp-daemon.py")
+    module.setup_logging = lambda **kwargs: None
+    seen = []
+    module.start = lambda args, **kwargs: seen.append(args["foreground"])
+    path = tmp_path / "options.conf"
+    path.write_text("[webapp]\nforeground=False\n", encoding="utf-8")
+    monkeypatch.setenv("PS_WEBAPP_FOREGROUND", "invalid")
+    result = CliRunner().invoke(module.app, ["start", "--config", str(path), "--foreground"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert seen == [True]
+
+
 @pytest.mark.parametrize(("value", "expected"), [("0", 0), ("-7", -7), ("not-an-integer", "not-an-integer")])
 @pytest.mark.parametrize("file_has_value", [False, True])
 def test_non_cli_environment_converts_integer_or_keeps_string(tmp_path, monkeypatch, value, expected, file_has_value):
@@ -323,25 +336,28 @@ def test_dirac_stop_can_select_config_by_environment(tmp_path, monkeypatch):
     assert seen == ["from-config.pid"]
 
 
-def test_environment_matches_section_with_underscores_and_detects_collisions(tmp_path, monkeypatch):
-    from productionsystem.config import ConfigEnvironmentError, ConfigSystem
+def test_environment_first_underscore_separates_section_and_option(tmp_path, monkeypatch):
+    from productionsystem.config import ConfigSystem
     module = load_script("webapp-daemon.py")
     module.setup_logging = lambda **kwargs: None
     seen = []
-    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().get_section("foo_bar"))
+    module.start = lambda args, **kwargs: seen.append(ConfigSystem.get_instance().get_section("foo"))
     path = tmp_path / "options.conf"
-    path.write_text('[foo_bar]\nvalue=1\n', encoding="utf-8")
+    path.write_text('[foo_bar]\nvalue=1\n[foo]\nbar_value=3\n', encoding="utf-8")
     monkeypatch.setenv("PS_FOO_BAR_VALUE", "2")
     result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
     assert result.exit_code == 0, (result.output, result.exception)
-    assert seen == [{"value": 2}]
+    assert seen == [{"bar_value": 2}]
 
-    # A fresh process would have a fresh singleton for the second command.
-    monkeypatch.setattr(ConfigSystem, "__instance__", None)
-    path.write_text('[foo_bar]\nvalue=1\n[foo]\nbar_value=3\n', encoding="utf-8")
+
+def test_invalid_non_cli_boolean_environment_is_rejected(tmp_path, monkeypatch):
+    module = load_script("webapp-daemon.py")
+    path = tmp_path / "options.conf"
+    path.write_text("[custom]\nenabled=True\n", encoding="utf-8")
+    monkeypatch.setenv("PS_CUSTOM_ENABLED", "invalid")
     result = CliRunner().invoke(module.app, ["start", "--config", str(path)])
-    assert isinstance(result.exception, ConfigEnvironmentError)
-    assert "PS_FOO_BAR_VALUE" in str(result.exception)
+    assert result.exit_code != 0
+    assert "PS_CUSTOM_ENABLED" in result.output
 
 
 def test_invalid_cli_environment_value_is_rejected(tmp_path, monkeypatch):
