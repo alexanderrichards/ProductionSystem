@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from productionsystem.api import JSI, LocalStatus
-from productionsystem.http_utils import create_ssl_context
+from productionsystem.http_utils import HTTPMethod, RESTClient, create_ssl_context
 from productionsystem.suds_utils import HttpCertAuthenticated
 
 
@@ -245,6 +245,44 @@ def test_git_listing_uses_valid_httpx_arguments(http_transport):
     request, = http_transport
     assert request.url.params["page"] == "2"
     assert request.headers["authorization"] == "token test-token"
+
+
+@pytest.mark.parametrize(("base", "path", "expected"), [
+    ("https://example.test/api/v1/", "/items", "/api/v1/items"),
+    ("https://example.test/api/v1", "items/", "/api/v1/items/"),
+    ("https://example.test/", "/items", "/items"),
+])
+def test_rest_client_joins_base_url(base, path, expected):
+    seen = []
+    with RESTClient(api_base_url=base, transport=httpx.MockTransport(
+            lambda request: (seen.append(request), httpx.Response(200))[1])) as client:
+        client.get(path, params={"page": 2})
+    assert seen[0].url.path == expected
+    assert seen[0].url.params["page"] == "2"
+
+
+def test_rest_client_accepts_httpx_and_enum_methods():
+    seen = []
+    with RESTClient(api_base_url="https://example.test/api/", transport=httpx.MockTransport(
+            lambda request: (seen.append(request), httpx.Response(200))[1])) as client:
+        client.request(method="GET", url="/items")
+        client.request(HTTPMethod.POST, "/items", json={"item": 1})
+        client.head("/items")
+        client.options("/items")
+    assert [request.method for request in seen] == ["GET", "POST", "HEAD", "OPTIONS"]
+    assert all(request.url.path == "/api/items" for request in seen)
+    assert json.loads(seen[1].content) == {"item": 1}
+
+
+@pytest.mark.parametrize("raise_for_status", [True, False])
+def test_rest_client_status_checking_with_inherited_methods(raise_for_status):
+    with RESTClient(api_base_url="https://example.test", raise_for_status=raise_for_status,
+                    transport=httpx.MockTransport(lambda request: httpx.Response(404))) as client:
+        if raise_for_status:
+            with pytest.raises(httpx.HTTPStatusError):
+                client.head("/missing")
+        else:
+            assert client.head("/missing").status_code == 404
 
 
 @pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
